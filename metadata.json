@@ -1,0 +1,8 @@
+{
+  "name": "A criatura simpática",
+  "description": "Plataforma colaborativa de gestão de tarefas em equipa e oficina de escrita criativa com análise automática por IA para professores.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

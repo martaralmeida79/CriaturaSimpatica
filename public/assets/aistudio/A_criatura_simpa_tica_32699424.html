@@ -1,0 +1,575 @@
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<title>A criatura simpática</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Andika:wght@400;700&family=Fredoka:wght@500;600&display=swap">
+<style>
+/* Layout: cabeçalho com grupos, barra de 5 passos e um painel por passo; botões grandes para toque no tablet */
+:root {
+  --bg: #EEF4FF;
+  --surface: #FFFFFF;
+  --ink: #1B2A4E;
+  --muted: #4A5A85;
+  --line: #C3D2F0;
+  --soft: #E2EBFF;
+  --primary: #2F5BEA;
+  --on-primary: #FFFFFF;
+  --sun: #FFC53D;
+  --good: #2E9E4F;
+  --warn: #E8A800;
+  --bad: #D9443A;
+  --font-display: 'Fredoka', 'Trebuchet MS', system-ui, sans-serif;
+  --font-body: 'Andika', 'Trebuchet MS', system-ui, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #101830; --surface: #19243F; --ink: #EAF0FF; --muted: #A9B8DC; --line: #33466F;
+    --soft: #22305A; --primary: #6C8CFF; --on-primary: #0B1330; --sun: #FFC53D;
+    --good: #4CC38A; --warn: #F2B93B; --bad: #FF7A6E; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #101830; --surface: #19243F; --ink: #EAF0FF; --muted: #A9B8DC; --line: #33466F;
+  --soft: #22305A; --primary: #6C8CFF; --on-primary: #0B1330; --sun: #FFC53D;
+  --good: #4CC38A; --warn: #F2B93B; --bad: #FF7A6E; color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body {
+  background: var(--bg); color: var(--ink);
+  font-family: var(--font-body); font-size: 19px; line-height: 1.5;
+  padding-block: 18px 40px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+}
+.wrap { max-width: 980px; margin: 0 auto; display: flex; flex-direction: column; gap: 18px; }
+h1, h2, h3 { font-family: var(--font-display); font-weight: 600; text-wrap: balance; margin: 0; line-height: 1.15; }
+h1 { font-size: 2.1rem; }
+h2 { font-size: 1.6rem; }
+h3 { font-size: 1.2rem; }
+p { margin: 0; }
+button { font: inherit; color: inherit; cursor: pointer; }
+:focus-visible { outline: 3px solid var(--primary); outline-offset: 2px; }
+
+.top { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 12px 24px; }
+.top .sub { color: var(--muted); font-size: 1rem; }
+.groups { display: flex; flex-wrap: wrap; gap: 8px; }
+
+.chip {
+  min-height: 52px; padding: 0 20px; border-radius: 999px;
+  border: 2px solid var(--line); background: var(--surface); font-size: 1.05rem;
+}
+.chip[aria-pressed="true"] { background: var(--primary); border-color: var(--primary); color: var(--on-primary); font-weight: 700; }
+
+.steps { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+.step {
+  min-height: 64px; border-radius: 16px; border: 2px solid var(--line); background: var(--surface);
+  display: flex; align-items: center; justify-content: center; gap: 10px; padding: 6px 8px; text-align: left;
+}
+.step .n {
+  flex: none; width: 34px; height: 34px; border-radius: 50%; background: var(--soft);
+  display: grid; place-items: center; font-family: var(--font-display); font-weight: 600;
+}
+.step .t { font-size: 0.98rem; line-height: 1.2; min-width: 0; overflow-wrap: anywhere; }
+.step[aria-current="step"] { border-color: var(--primary); background: var(--primary); color: var(--on-primary); }
+.step[aria-current="step"] .n { background: rgba(255,255,255,.25); color: inherit; }
+.step.done:not([aria-current="step"]) .n { background: var(--good); color: #fff; }
+@media (max-width: 640px) {
+  .steps { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .step { flex-direction: column; gap: 2px; min-height: 70px; text-align: center; }
+  .step .t { font-size: 0.78rem; }
+}
+
+.card { background: var(--surface); border: 2px solid var(--line); border-radius: 22px; padding: 22px; display: flex; flex-direction: column; gap: 18px; }
+.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr)); gap: 22px; align-items: start; }
+.col { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+.field { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.field > label, .field > .lab { font-weight: 700; font-size: 1.05rem; }
+.hint { color: var(--muted); font-size: 0.95rem; }
+input[type="text"], textarea {
+  width: 100%; font: inherit; font-size: 1.15rem; color: var(--ink); background: var(--surface);
+  border: 2px solid var(--line); border-radius: 14px; padding: 14px 16px;
+}
+textarea { resize: vertical; line-height: 1.6; min-height: 110px; }
+input::placeholder, textarea::placeholder { color: var(--muted); opacity: .75; }
+.row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+
+.swatch { width: 58px; height: 58px; border-radius: 50%; border: 3px solid var(--surface); box-shadow: 0 0 0 2px var(--line); }
+.swatch[aria-pressed="true"] { box-shadow: 0 0 0 5px var(--primary); }
+
+.rules { background: var(--soft); border-radius: 16px; padding: 16px 20px; display: flex; flex-direction: column; gap: 6px; }
+.rules ul { margin: 0; padding-left: 1.2em; display: flex; flex-direction: column; gap: 4px; }
+.rules li::marker { color: var(--primary); }
+
+.creature { background: var(--soft); border-radius: 20px; padding: 16px; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.creature svg { width: 100%; max-width: 260px; height: auto; }
+.creature .nm { font-family: var(--font-display); font-size: 1.5rem; min-height: 1.8rem; text-align: center; overflow-wrap: anywhere; }
+
+.help { background: var(--soft); border-radius: 16px; padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; }
+
+.check {
+  display: flex; align-items: center; gap: 16px; width: 100%; min-height: 72px; text-align: left;
+  padding: 12px 16px; border-radius: 16px; border: 2px solid var(--line); background: var(--surface); font-size: 1.1rem;
+}
+.check .box { flex: none; width: 44px; height: 44px; border-radius: 12px; border: 3px solid var(--line); display: grid; place-items: center; font-size: 1.6rem; color: transparent; }
+.check[aria-pressed="true"] { border-color: var(--good); }
+.check[aria-pressed="true"] .box { background: var(--good); border-color: var(--good); color: #fff; }
+
+.readbox { background: var(--soft); border-radius: 16px; padding: 16px 18px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 260px; overflow: auto; }
+.readbox .ttl { font-family: var(--font-display); font-weight: 600; font-size: 1.25rem; display: block; margin-bottom: 4px; }
+.empty { color: var(--muted); font-style: italic; }
+
+.lights { display: flex; flex-wrap: wrap; gap: 18px; }
+.light { display: flex; flex-direction: column; align-items: center; gap: 6px; background: none; border: 0; padding: 4px; min-width: 96px; }
+.light .dot { width: 72px; height: 72px; border-radius: 50%; border: 4px solid var(--surface); box-shadow: 0 0 0 2px var(--line); opacity: .55; }
+.light.verde .dot { background: var(--good); } .light.amarelo .dot { background: var(--warn); } .light.vermelho .dot { background: var(--bad); }
+.light[aria-pressed="true"] .dot { opacity: 1; box-shadow: 0 0 0 6px var(--primary); }
+.light[aria-pressed="true"] .lt { font-weight: 700; }
+.lt { font-size: 0.95rem; text-align: center; max-width: 110px; }
+
+.book { background: var(--surface); border: 2px solid var(--line); border-radius: 18px; padding: 22px; display: grid; grid-template-columns: minmax(0, 190px) minmax(0, 1fr); gap: 22px; align-items: start; }
+.book .pic { background: var(--soft); border-radius: 14px; padding: 10px; }
+.book .pic svg { width: 100%; height: auto; display: block; }
+.book .bt { font-family: var(--font-display); font-size: 1.7rem; line-height: 1.15; margin-bottom: 8px; overflow-wrap: anywhere; }
+.book .bx { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.8; font-size: 1.15rem; }
+@media (max-width: 560px) { .book { grid-template-columns: minmax(0, 1fr); } .book .pic { max-width: 220px; } }
+
+.btn { min-height: 56px; padding: 0 26px; border-radius: 16px; border: 2px solid var(--primary); background: var(--surface); color: var(--ink); font-weight: 700; font-size: 1.05rem; }
+.btn.primary { background: var(--primary); color: var(--on-primary); }
+.btn.danger { border-color: var(--bad); }
+.nav { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.status { color: var(--muted); font-size: 0.98rem; min-height: 1.4em; }
+.count { color: var(--muted); font-size: 0.98rem; }
+details.prof { color: var(--muted); font-size: 0.98rem; }
+details.prof summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; }
+details.prof ul { margin: 4px 0 0; padding-left: 1.2em; }
+[hidden] { display: none !important; }
+@media (prefers-reduced-motion: no-preference) { .step, .chip, .check, .btn { transition: background-color .15s, border-color .15s; } }
+</style>
+
+<div class="wrap">
+  <header class="top">
+    <div>
+      <h1>A criatura simpática</h1>
+      <p class="sub">Oficina de escrita do 2.º ano: inventamos uma criatura e escrevemos a sua história.</p>
+    </div>
+    <div class="groups" role="group" aria-label="Escolher o grupo" id="groups"></div>
+  </header>
+
+  <nav class="steps" id="steps" aria-label="Passos da oficina"></nav>
+
+  <!-- 1. A criatura -->
+  <section class="card" data-panel="0" aria-labelledby="h0">
+    <h2 id="h0">A nossa criatura</h2>
+    <div class="rules">
+      <h3>As 3 regras do robô</h3>
+      <ul>
+        <li>O robô ajuda, mas não decide.</li>
+        <li>Confirmamos sempre o que o robô diz.</li>
+        <li>Não escrevemos dados pessoais (nomes verdadeiros, moradas, escola).</li>
+      </ul>
+    </div>
+    <div class="grid2">
+      <div class="col">
+        <div class="field">
+          <label for="nome">Como se chama a nossa criatura?</label>
+          <input type="text" id="nome" data-bind="nome" placeholder="ex.: Pixel" autocomplete="off" maxlength="30">
+        </div>
+        <div class="field">
+          <span class="lab">De que cor é?</span>
+          <div class="row" id="cores"></div>
+        </div>
+        <div class="field">
+          <span class="lab">Quantos olhos tem?</span>
+          <div class="row">
+            <button class="chip" data-pick="olhos" data-value="1">1 olho</button>
+            <button class="chip" data-pick="olhos" data-value="2">2 olhos</button>
+            <button class="chip" data-pick="olhos" data-value="3">3 olhos</button>
+          </div>
+        </div>
+        <div class="field">
+          <span class="lab">O que tem a mais?</span>
+          <div class="row">
+            <button class="chip" data-pick="extra" data-value="orelhas">Orelhas</button>
+            <button class="chip" data-pick="extra" data-value="antenas">Antenas</button>
+            <button class="chip" data-pick="extra" data-value="asas">Asas</button>
+          </div>
+        </div>
+        <div class="field">
+          <span class="lab">Como é? <span class="hint">(escolhe as que quiseres)</span></span>
+          <div class="row" id="tracos"></div>
+        </div>
+        <div class="field">
+          <span class="lab">Do que gosta?</span>
+          <div class="row" id="gosta"></div>
+        </div>
+      </div>
+      <div class="creature" aria-live="polite">
+        <div data-creature></div>
+        <div class="nm" data-nome-label></div>
+        <p class="hint" data-resumo style="text-align:center"></p>
+      </div>
+    </div>
+    <div class="nav"><span></span><button class="btn primary" data-go="1">Seguinte: o plano</button></div>
+  </section>
+
+  <!-- 2. O plano -->
+  <section class="card" data-panel="1" hidden aria-labelledby="h1">
+    <h2 id="h1">O plano da história</h2>
+    <p class="hint">Escrevam palavras ou frases curtas. Ainda não é a história.</p>
+    <div class="grid2">
+      <div class="field"><label for="p-quem">Quem?</label><span class="hint">A criatura e quem mais aparece?</span>
+        <textarea id="p-quem" data-bind="plano.quem" rows="3" placeholder="ex.: o Pixel e uma gaivota"></textarea></div>
+      <div class="field"><label for="p-onde">Onde?</label><span class="hint">Em que lugar acontece?</span>
+        <textarea id="p-onde" data-bind="plano.onde" rows="3" placeholder="ex.: numa praia cheia de conchas"></textarea></div>
+      <div class="field"><label for="p-prob">Qual é o problema?</label><span class="hint">O que corre mal?</span>
+        <textarea id="p-prob" data-bind="plano.problema" rows="3" placeholder="ex.: perdeu o chapéu"></textarea></div>
+      <div class="field"><label for="p-sol">Como se resolve?</label><span class="hint">Como acaba a história?</span>
+        <textarea id="p-sol" data-bind="plano.solucao" rows="3" placeholder="ex.: a gaivota ajudou a encontrá-lo"></textarea></div>
+    </div>
+    <div class="nav"><button class="btn" data-go="0">Voltar</button><button class="btn primary" data-go="2">Seguinte: a história</button></div>
+  </section>
+
+  <!-- 3. A história -->
+  <section class="card" data-panel="2" hidden aria-labelledby="h2">
+    <h2 id="h2">A nossa história</h2>
+    <div class="field">
+      <label for="titulo">Título da história</label>
+      <input type="text" id="titulo" data-bind="titulo" placeholder="ex.: O chapéu perdido do Pixel" autocomplete="off" maxlength="80">
+    </div>
+    <div class="field">
+      <span class="lab">Frases para começar</span>
+      <div class="row">
+        <button class="chip" data-starter="Era uma vez ">Era uma vez…</button>
+        <button class="chip" data-starter="Um dia, ">Um dia…</button>
+        <button class="chip" data-starter="De repente, ">De repente…</button>
+        <button class="chip" data-starter="Então, ">Então…</button>
+        <button class="chip" data-starter="No fim, ">No fim…</button>
+      </div>
+    </div>
+    <div class="field">
+      <label for="texto">Escrevam a história: início, meio e fim</label>
+      <textarea id="texto" data-bind="texto" rows="10" placeholder="Era uma vez…"></textarea>
+      <div class="row" style="justify-content:space-between">
+        <span class="count" data-count></span>
+        <button class="chip" data-act="ouvir" id="ouvir" hidden>Ouvir a história</button>
+      </div>
+    </div>
+    <div class="help">
+      <h3>Uma ajuda do robô</h3>
+      <p class="hint">O grupo pode pedir uma só ajuda ao professor (uma palavra, uma rima ou uma ideia para o final). Nós decidimos se a usamos.</p>
+      <div class="field">
+        <label for="aj">O que o robô sugeriu?</label>
+        <input type="text" id="aj" data-bind="ajuda.pedido" autocomplete="off" maxlength="120" placeholder="ex.: a palavra «reluzente»">
+      </div>
+      <div class="field">
+        <span class="lab">Usámos a sugestão?</span>
+        <div class="row">
+          <button class="chip" data-pick="ajuda.usamos" data-value="sim">Sim, usámos</button>
+          <button class="chip" data-pick="ajuda.usamos" data-value="nao">Não usámos</button>
+        </div>
+      </div>
+    </div>
+    <div class="nav"><button class="btn" data-go="1">Voltar</button><button class="btn primary" data-go="3">Seguinte: rever</button></div>
+  </section>
+
+  <!-- 4. Rever -->
+  <section class="card" data-panel="3" hidden aria-labelledby="h3">
+    <h2 id="h3">Rever a história</h2>
+    <p class="hint">Troquem de tablet com outro grupo. Leiam a história em voz alta e marquem o que está certo.</p>
+    <div class="readbox" data-leitura aria-live="polite"></div>
+    <div class="col">
+      <button class="check" data-check="0" aria-pressed="false"><span class="box" aria-hidden="true">✔</span><span>Tem início, meio e fim.</span></button>
+      <button class="check" data-check="1" aria-pressed="false"><span class="box" aria-hidden="true">✔</span><span>As frases começam com letra maiúscula e acabam com ponto.</span></button>
+      <button class="check" data-check="2" aria-pressed="false"><span class="box" aria-hidden="true">✔</span><span>Faz sentido quando a lemos em voz alta.</span></button>
+      <button class="check" data-check="3" aria-pressed="false"><span class="box" aria-hidden="true">✔</span><span>O nome da criatura é sempre o mesmo.</span></button>
+    </div>
+    <div class="grid2">
+      <div class="field"><label for="r-g">Uma coisa de que gostámos</label>
+        <textarea id="r-g" data-bind="revisao.gostamos" rows="3"></textarea></div>
+      <div class="field"><label for="r-m">Uma coisa para melhorar</label>
+        <textarea id="r-m" data-bind="revisao.melhorar" rows="3"></textarea></div>
+    </div>
+    <div class="nav"><button class="btn" data-go="2">Voltar</button><button class="btn primary" data-go="4">Seguinte: semáforo</button></div>
+  </section>
+
+  <!-- 5. Semáforo e livro -->
+  <section class="card" data-panel="4" hidden aria-labelledby="h4">
+    <h2 id="h4">Semáforo e página do livro</h2>
+    <div class="grid2">
+      <div class="field">
+        <span class="lab">Sei dizer quando o robô se pode enganar.</span>
+        <div class="lights" data-lights="luz.enganar"></div>
+      </div>
+      <div class="field">
+        <span class="lab">Sei rever o meu texto.</span>
+        <div class="lights" data-lights="luz.rever"></div>
+      </div>
+    </div>
+    <div class="field">
+      <label for="aprend">O que aprendemos sobre o robô?</label>
+      <textarea id="aprend" data-bind="aprendemos" rows="3" placeholder="ex.: o robô às vezes engana-se, por isso temos de confirmar"></textarea>
+    </div>
+    <h3>A nossa página do livro</h3>
+    <div class="book">
+      <div class="pic" data-creature></div>
+      <div><div class="bt" data-book-title></div><div class="bx" id="bookText" data-book-text></div></div>
+    </div>
+    <p class="hint">Escrito por nós, com uma pequena ajuda do robô.</p>
+    <div class="row">
+      <button class="btn primary" data-act="copiar">Copiar a história</button>
+      <button class="btn danger" data-act="limpar">Começar de novo</button>
+      <span class="status" id="status" role="status"></span>
+    </div>
+    <div class="row" id="confirma" hidden>
+      <span>Apagar tudo o que este grupo escreveu?</span>
+      <button class="btn danger" data-act="limpar-sim">Sim, apagar</button>
+      <button class="btn" data-act="limpar-nao">Não</button>
+    </div>
+    <div class="nav"><button class="btn" data-go="3">Voltar</button><span></span></div>
+  </section>
+
+  <details class="prof">
+    <summary>Para o professor</summary>
+    <ul>
+      <li>Um tablet por grupo. Cada grupo escolhe o seu número no topo e o trabalho fica guardado neste tablet.</li>
+      <li>O professor opera a ferramenta de IA no quadro; o grupo só regista aqui o que decidiu.</li>
+      <li>No último passo, «Copiar a história» copia o título e o texto para montar o livro da turma.</li>
+    </ul>
+  </details>
+</div>
+
+<script>
+(function () {
+  var KEY = 'criatura-simpatica-v1';
+  var CORES = [['#F0644B','coral'],['#FFC53D','amarelo'],['#4CC38A','verde'],['#4DA3FF','azul'],['#B58CF5','lilás'],['#FF8FB8','rosa']];
+  var TRACOS = ['peluda','brilhante','gigante','pequenina','divertida','tímida'];
+  var GOSTA = ['comer bolo','cantar','dormir','dançar','ler','brincar à chuva'];
+  var STEPS = ['A criatura','O plano','A história','Rever','Semáforo'];
+  var LUZES = [['verde','Sei bem'],['amarelo','Mais ou menos'],['vermelho','Preciso de ajuda']];
+
+  function blank() {
+    return { nome:'', cor:'#F0644B', olhos:'2', extra:'orelhas', tracos:[], gosta:[],
+      plano:{quem:'',onde:'',problema:'',solucao:''}, titulo:'', texto:'',
+      ajuda:{pedido:'',usamos:''}, rever:[false,false,false,false], revisao:{gostamos:'',melhorar:''},
+      luz:{enganar:'',rever:''}, aprendemos:'' };
+  }
+  function merge(saved) {
+    var b = blank();
+    if (!saved || typeof saved !== 'object') return b;
+    Object.keys(b).forEach(function (k) {
+      if (saved[k] === undefined) return;
+      if (b[k] && typeof b[k] === 'object' && !Array.isArray(b[k])) b[k] = Object.assign(b[k], saved[k]);
+      else b[k] = saved[k];
+    });
+    return b;
+  }
+
+  var state = { group: 1, step: 0, data: {} };
+  try {
+    var raw = localStorage.getItem(KEY);
+    if (raw) {
+      var s = JSON.parse(raw);
+      state.group = s.group || 1;
+      Object.keys(s.data || {}).forEach(function (g) { state.data[g] = merge(s.data[g]); });
+    }
+  } catch (e) {}
+  function save() {
+    try { localStorage.setItem(KEY, JSON.stringify({ group: state.group, data: state.data })); } catch (e) {}
+  }
+  function G() { if (!state.data[state.group]) state.data[state.group] = blank(); return state.data[state.group]; }
+  function getv(path) { return path.split('.').reduce(function (o, k) { return o ? o[k] : undefined; }, G()); }
+  function setv(path, val) {
+    var ks = path.split('.'), o = G();
+    for (var i = 0; i < ks.length - 1; i++) o = o[ks[i]];
+    o[ks[ks.length - 1]] = val; save();
+  }
+  function $(s, r) { return (r || document).querySelector(s); }
+  function $$(s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); }
+
+  /* Criatura em SVG */
+  function creatureSVG(g) {
+    var c = g.cor || '#F0644B', n = parseInt(g.olhos, 10) || 2, ink = '#1B2A4E';
+    var xs = n === 1 ? [100] : n === 2 ? [78, 122] : [62, 100, 138];
+    var ex = '';
+    if (g.extra === 'orelhas') {
+      ex = '<circle cx="54" cy="56" r="21" fill="' + c + '"/><circle cx="146" cy="56" r="21" fill="' + c + '"/>' +
+           '<circle cx="54" cy="56" r="10" fill="#fff" opacity=".55"/><circle cx="146" cy="56" r="10" fill="#fff" opacity=".55"/>';
+    } else if (g.extra === 'antenas') {
+      ex = '<path d="M82 56 L66 20 M118 56 L134 20" stroke="' + ink + '" stroke-width="5" stroke-linecap="round"/>' +
+           '<circle cx="66" cy="18" r="9" fill="#FFC53D"/><circle cx="134" cy="18" r="9" fill="#FFC53D"/>';
+    } else if (g.extra === 'asas') {
+      ex = '<ellipse cx="30" cy="118" rx="22" ry="36" transform="rotate(-22 30 118)" fill="' + c + '" opacity=".7"/>' +
+           '<ellipse cx="170" cy="118" rx="22" ry="36" transform="rotate(22 170 118)" fill="' + c + '" opacity=".7"/>';
+    }
+    var eyes = xs.map(function (x) {
+      return '<circle cx="' + x + '" cy="98" r="15" fill="#fff"/><circle cx="' + x + '" cy="100" r="7" fill="' + ink + '"/>';
+    }).join('');
+    return '<svg viewBox="0 0 200 200" role="img" aria-label="Desenho da criatura">' + ex +
+      '<ellipse cx="72" cy="178" rx="20" ry="10" fill="' + c + '"/><ellipse cx="128" cy="178" rx="20" ry="10" fill="' + c + '"/>' +
+      '<rect x="40" y="48" width="120" height="128" rx="58" fill="' + c + '"/>' +
+      '<ellipse cx="100" cy="146" rx="34" ry="24" fill="#fff" opacity=".35"/>' + eyes +
+      '<path d="M82 126 Q100 144 118 126" stroke="' + ink + '" stroke-width="5" fill="none" stroke-linecap="round"/></svg>';
+  }
+
+  /* Construção dos botões repetidos */
+  function build() {
+    var gr = $('#groups');
+    for (var i = 1; i <= 5; i++) {
+      var b = document.createElement('button');
+      b.className = 'chip'; b.dataset.group = i; b.textContent = 'Grupo ' + i;
+      gr.appendChild(b);
+    }
+    var st = $('#steps');
+    STEPS.forEach(function (t, i) {
+      var b = document.createElement('button');
+      b.className = 'step'; b.dataset.step = i;
+      b.innerHTML = '<span class="n">' + (i + 1) + '</span><span class="t"></span>';
+      b.querySelector('.t').textContent = t;
+      st.appendChild(b);
+    });
+    var co = $('#cores');
+    CORES.forEach(function (c) {
+      var b = document.createElement('button');
+      b.className = 'swatch'; b.dataset.pick = 'cor'; b.dataset.value = c[0];
+      b.style.background = c[0]; b.setAttribute('aria-label', c[1]);
+      co.appendChild(b);
+    });
+    function chips(el, list, key) {
+      list.forEach(function (t) {
+        var b = document.createElement('button');
+        b.className = 'chip'; b.dataset.multi = key; b.dataset.value = t; b.textContent = t;
+        el.appendChild(b);
+      });
+    }
+    chips($('#tracos'), TRACOS, 'tracos');
+    chips($('#gosta'), GOSTA, 'gosta');
+    $$('[data-lights]').forEach(function (box) {
+      LUZES.forEach(function (l) {
+        var b = document.createElement('button');
+        b.className = 'light ' + l[0]; b.dataset.light = box.dataset.lights; b.dataset.value = l[0];
+        b.innerHTML = '<span class="dot"></span><span class="lt"></span>';
+        b.querySelector('.lt').textContent = l[1];
+        box.appendChild(b);
+      });
+    });
+    if (!('speechSynthesis' in window)) $('#ouvir').hidden = true; else $('#ouvir').hidden = false;
+  }
+
+  function stepDone(i, g) {
+    if (i === 0) return g.nome.trim().length > 0;
+    if (i === 1) return Object.keys(g.plano).some(function (k) { return g.plano[k].trim(); });
+    if (i === 2) return g.texto.trim().length > 20;
+    if (i === 3) return g.rever.every(Boolean);
+    return !!(g.luz.enganar && g.luz.rever);
+  }
+
+  function textHolder(el, text, emptyMsg) {
+    el.textContent = '';
+    if (text) el.textContent = text;
+    else { var s = document.createElement('span'); s.className = 'empty'; s.textContent = emptyMsg; el.appendChild(s); }
+  }
+
+  /* Parte derivada: nada que o aluno esteja a escrever */
+  function derived() {
+    var g = G();
+    $$('[data-creature]').forEach(function (el) { el.innerHTML = creatureSVG(g); });
+    $$('[data-nome-label]').forEach(function (el) { el.textContent = g.nome.trim() || 'A criatura ainda não tem nome'; });
+    var bits = [];
+    if (g.tracos.length) bits.push('É ' + g.tracos.join(', ') + '.');
+    if (g.gosta.length) bits.push('Gosta de ' + g.gosta.join(', ') + '.');
+    $('[data-resumo]').textContent = bits.join(' ');
+    var words = g.texto.trim() ? g.texto.trim().split(/\s+/).length : 0;
+    $('[data-count]').textContent = words === 1 ? '1 palavra' : words + ' palavras';
+    textHolder($('[data-book-title]'), g.titulo.trim(), 'Sem título');
+    textHolder($('[data-book-text]'), g.texto.trim(), 'A história aparece aqui quando o grupo a escrever.');
+    var lb = $('[data-leitura]'); lb.textContent = '';
+    if (g.texto.trim()) {
+      if (g.titulo.trim()) { var t = document.createElement('span'); t.className = 'ttl'; t.textContent = g.titulo.trim(); lb.appendChild(t); }
+      lb.appendChild(document.createTextNode(g.texto.trim()));
+    } else { var e = document.createElement('span'); e.className = 'empty'; e.textContent = 'Ainda não há história para rever. Voltem ao passo 3.'; lb.appendChild(e); }
+    $$('.step').forEach(function (b) { b.classList.toggle('done', stepDone(+b.dataset.step, g)); });
+  }
+
+  /* Estado visual completo */
+  function refresh(fillInputs) {
+    var g = G();
+    $$('[data-group]').forEach(function (b) { b.setAttribute('aria-pressed', String(+b.dataset.group === state.group)); });
+    $$('.step').forEach(function (b) {
+      if (+b.dataset.step === state.step) b.setAttribute('aria-current', 'step'); else b.removeAttribute('aria-current');
+    });
+    $$('[data-panel]').forEach(function (p) { p.hidden = +p.dataset.panel !== state.step; });
+    if (fillInputs) {
+      $$('[data-bind]').forEach(function (el) { el.value = getv(el.dataset.bind) || ''; });
+    }
+    $$('[data-pick]').forEach(function (b) { b.setAttribute('aria-pressed', String(getv(b.dataset.pick) === b.dataset.value)); });
+    $$('[data-multi]').forEach(function (b) { b.setAttribute('aria-pressed', String(g[b.dataset.multi].indexOf(b.dataset.value) > -1)); });
+    $$('[data-check]').forEach(function (b) { b.setAttribute('aria-pressed', String(!!g.rever[+b.dataset.check])); });
+    $$('[data-light]').forEach(function (b) { b.setAttribute('aria-pressed', String(getv(b.dataset.light) === b.dataset.value)); });
+    derived();
+  }
+
+  function go(i) { state.step = i; refresh(false); window.scrollTo(0, 0); }
+
+  function msg(t) { $('#status').textContent = t; }
+  function storyText() { var g = G(); return (g.titulo.trim() ? g.titulo.trim() + '\n\n' : '') + g.texto.trim(); }
+  function selectNode(n) {
+    try { var r = document.createRange(); r.selectNodeContents(n); var s = window.getSelection(); s.removeAllRanges(); s.addRange(r); } catch (e) {}
+  }
+
+  document.addEventListener('input', function (e) {
+    var t = e.target;
+    if (t.dataset && t.dataset.bind) { setv(t.dataset.bind, t.value); derived(); }
+  });
+
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest('button');
+    if (!b) return;
+    var g = G(), d = b.dataset;
+    if (d.group) { state.group = +d.group; state.step = 0; save(); refresh(true); msg(''); $('#confirma').hidden = true; return; }
+    if (d.step) { go(+d.step); return; }
+    if (d.go) { go(+d.go); return; }
+    if (d.pick) { setv(d.pick, d.value); refresh(false); return; }
+    if (d.multi) {
+      var arr = g[d.multi], i = arr.indexOf(d.value);
+      if (i > -1) arr.splice(i, 1); else arr.push(d.value);
+      save(); refresh(false); return;
+    }
+    if (d.check) { g.rever[+d.check] = !g.rever[+d.check]; save(); refresh(false); return; }
+    if (d.light) { setv(d.light, d.value); refresh(false); return; }
+    if (d.starter !== undefined) {
+      var ta = $('#texto'), cur = g.texto;
+      var sep = cur && !/\s$/.test(cur) ? ' ' : '';
+      ta.value = cur + sep + d.starter; setv('texto', ta.value); derived(); ta.focus();
+      ta.setSelectionRange(ta.value.length, ta.value.length); return;
+    }
+    if (d.act === 'ouvir') {
+      try {
+        var s = window.speechSynthesis;
+        if (s.speaking) { s.cancel(); return; }
+        if (!storyText()) return;
+        var u = new SpeechSynthesisUtterance(storyText()); u.lang = 'pt-PT'; u.rate = 0.9; s.speak(u);
+      } catch (err) {}
+      return;
+    }
+    if (d.act === 'copiar') {
+      var txt = storyText();
+      if (!txt) { msg('Ainda não há história para copiar.'); return; }
+      var fail = function () { msg('Não foi possível copiar. Toca no texto da página e copia.'); selectNode($('#bookText')); };
+      try { navigator.clipboard.writeText(txt).then(function () { msg('História copiada.'); }, fail); } catch (err) { fail(); }
+      return;
+    }
+    if (d.act === 'limpar') { $('#confirma').hidden = false; return; }
+    if (d.act === 'limpar-nao') { $('#confirma').hidden = true; return; }
+    if (d.act === 'limpar-sim') {
+      state.data[state.group] = blank(); state.step = 0; save(); $('#confirma').hidden = true; msg('');
+      refresh(true); window.scrollTo(0, 0); return;
+    }
+  });
+
+  build();
+  refresh(true);
+})();
+</script>
+
+</body></html>
