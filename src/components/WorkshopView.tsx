@@ -35,6 +35,7 @@ import { CreatureSvg } from './CreatureSvg.tsx';
 interface WorkshopViewProps {
   team: TeamGroup;
   allTeams: TeamGroup[];
+  backendAvailable?: boolean;
   onUpdateTeam: (patch: Partial<TeamGroup>) => void;
   onUpdateTaskStatus: (taskId: string, status: TaskStatus) => void;
   onResetTeam: () => void;
@@ -65,6 +66,7 @@ const REVIEW_CHECKS = [
 export const WorkshopView: React.FC<WorkshopViewProps> = ({
   team,
   allTeams,
+  backendAvailable = true,
   onUpdateTeam,
   onUpdateTaskStatus,
   onResetTeam,
@@ -144,6 +146,14 @@ const askRobotHelper = async (helpType: HelpRequestType) => {
   setRobotError('');
   setRobotWhy('');
 
+  if (!backendAvailable) {
+    setRobotError(
+      'Nesta versão pública estática (GitHub Pages), o robô de IA não está ligado ao servidor. Podem continuar a escrever a história e registar sugestões manualmente abaixo.'
+    );
+    setRobotLoading(false);
+    return;
+  }
+
   try {
     const res = await fetch('/api/ai/robot-helper', {
       method: 'POST',
@@ -151,10 +161,10 @@ const askRobotHelper = async (helpType: HelpRequestType) => {
       body: JSON.stringify({ teamId: team.id, helpType }),
     });
 
-    const data = (await res.json()) as {
-      status?: string;
-      error?: string;
-    };
+    const contentType = res.headers.get('content-type') || '';
+    const data = contentType.includes('application/json')
+      ? ((await res.json()) as { status?: string; error?: string })
+      : {};
 
     if (!res.ok) {
       throw new Error(data.error || 'Erro ao enviar o pedido à professora.');

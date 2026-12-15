@@ -7,7 +7,7 @@ import type {
   TeamTask,
   WorkshopState,
 } from './types.ts';
-import { createInitialSeedState } from './data/seedState.ts';
+import { createBlankTeam, createInitialSeedState } from './data/seedState.ts';
 import { getCompletedStepsCount, getTaskStats } from './utils/teamHelpers.ts';
 import { WorkshopView } from './components/WorkshopView.tsx';
 import { TaskBoardView } from './components/TaskBoardView.tsx';
@@ -16,15 +16,35 @@ import { TeacherDashboardView } from './components/TeacherDashboardView.tsx';
 
 type AppTab = 'oficina' | 'tarefas' | 'livro' | 'professor';
 
+const LOCAL_STORAGE_KEY = 'criatura_simpatica_workshop_v1';
+
+function loadLocalWorkshopState(): WorkshopState | null {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as WorkshopState;
+    if (parsed && Array.isArray(parsed.teams) && parsed.teams.length > 0) {
+      return parsed;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
 export default function App() {
   const [tab, setTab] = useState<AppTab>('oficina');
   const [activeTeamId, setActiveTeamId] = useState<number>(1);
-  const [workshopState, setWorkshopState] = useState<WorkshopState>(() => createInitialSeedState());
+  const [workshopState, setWorkshopState] = useState<WorkshopState>(
+    () => loadLocalWorkshopState() ?? createInitialSeedState()
+  );
   const [loading, setLoading] = useState<boolean>(true);
+  const [backendAvailable, setBackendAvailable] = useState<boolean>(false);
   const [darkMode, setDarkMode] = useState<boolean>(false);
 
   const saveTimersRef = useRef<Record<number, ReturnType<typeof setTimeout>>>({});
   const dirtyTeamsRef = useRef<Record<number, number>>({});
+  const backendAvailableRef = useRef<boolean>(false);
 
   // Theme sync with <html> class
   useEffect(() => {
@@ -33,30 +53,24 @@ export default function App() {
     else root.classList.remove('dark');
   }, [darkMode]);
 
-  // Initial state load + WebSocket real-time synchronization
+  // Persist to localStorage in static/offline mode (e.g., GitHub Pages)
+  useEffect(() => {
+    if (loading || backendAvailable) return;
+    try {
+      window.localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(workshopState));
+    } catch {
+      // ignore quota/private-mode errors
+    }
+  }, [workshopState, loading, backendAvailable]);
+
+  // Initial state load + WebSocket real-time synchronization (when backend is available)
   useEffect(() => {
     let active = true;
     let ws: WebSocket | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const loadInitial = async () => {
-      try {
-        const res = await fetch('/api/state');
-        if (res.ok) {
-          const data = (await res.json()) as WorkshopState;
-          if (active && data && Array.isArray(data.teams)) {
-            setWorkshopState(data);
-          }
-        }
-      } catch {
-        // Fallback to initial seed state already in memory
-      } finally {
-        if (active) setLoading(false);
-      }
-    };
-
     const connectWs = () => {
-      if (!active) return;
+      if (!active || !backendAvailableRef.current) return;
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const url = `${proto}//${window.location.host}/ws`;
       ws = new WebSocket(url);
@@ -93,14 +107,36 @@ export default function App() {
       };
 
       ws.onclose = () => {
-        if (active) {
+        if (active && backendAvailableRef.current) {
           reconnectTimer = setTimeout(connectWs, 2500);
         }
       };
     };
 
+    const loadInitial = async () => {
+      try {
+        const res = await fetch('/api/state');
+        const contentType = res.headers.get('content-type') || '';
+        if (res.ok && contentType.includes('application/json')) {
+          const data = (await res.json()) as WorkshopState;
+          if (active && data && Array.isArray(data.teams)) {
+            backendAvailableRef.current = true;
+            setBackendAvailable(true);
+            setWorkshopState(data);
+            connectWs();
+            return;
+          }
+        }
+      } catch {
+        // Static hosting fallback (GitHub Pages / offline)
+      } finally {
+        if (active) setLoading(false);
+      }
+      backendAvailableRef.current = false;
+      if (active) setBackendAvailable(false);
+    };
+
     void loadInitial();
-    connectWs();
 
     return () => {
       active = false;
@@ -110,6 +146,7 @@ export default function App() {
   }, []);
 
   const persistTeamPatch = useCallback((teamId: number, updatedTeam: TeamGroup) => {
+    if (!backendAvailableRef.current) return;
     dirtyTeamsRef.current[teamId] = Date.now();
     if (saveTimersRef.current[teamId]) {
       clearTimeout(saveTimersRef.current[teamId]);
@@ -147,6 +184,23 @@ export default function App() {
   );
 
   const handleCreateTask = async (teamId: number, task: Omit<TeamTask, 'id' | 'updatedAt'>) => {
+    if (!backendAvailableRef.current) {
+      const created: TeamTask = {
+        ...task,
+        id: `t-${teamId}-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        updatedAt: new Date().toISOString(),
+      };
+      setWorkshopState((prev) => ({
+        ...prev,
+        teams: prev.teams.map((t) =>
+          t.id === teamId
+            ? { ...t, tasks: [...t.tasks, created], lastActivityAt: created.updatedAt }
+            : t
+        ),
+      }));
+      return;
+    }
+
     const res = await fetch(`/api/teams/${teamId}/tasks`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -181,11 +235,13 @@ export default function App() {
       ),
     }));
 
-    await fetch(`/api/teams/${teamId}/tasks/${taskId}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(patch),
-    });
+    if (backendAvailableRef.current) {
+      await fetch(`/api/teams/${teamId}/tasks/${taskId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+    }
   };
 
   const handleDeleteTask = async (teamId: number, taskId: string) => {
@@ -195,10 +251,21 @@ export default function App() {
         t.id === teamId ? { ...t, tasks: t.tasks.filter((task) => task.id !== taskId) } : t
       ),
     }));
-    await fetch(`/api/teams/${teamId}/tasks/${taskId}`, { method: 'DELETE' });
+    if (backendAvailableRef.current) {
+      await fetch(`/api/teams/${teamId}/tasks/${taskId}`, { method: 'DELETE' });
+    }
   };
 
   const handleResetTeam = async (teamId: number) => {
+    if (!backendAvailableRef.current) {
+      const fresh = createBlankTeam(teamId);
+      setWorkshopState((prev) => ({
+        ...prev,
+        teams: prev.teams.map((t) => (t.id === teamId ? fresh : t)),
+      }));
+      return;
+    }
+
     const res = await fetch(`/api/teams/${teamId}/reset`, { method: 'POST' });
     if (res.ok) {
       const fresh = (await res.json()) as TeamGroup;
@@ -321,6 +388,7 @@ export default function App() {
               <WorkshopView
                 team={activeTeam}
                 allTeams={workshopState.teams}
+                backendAvailable={backendAvailable}
                 onUpdateTeam={(patch) => handleUpdateTeam(activeTeam.id, patch)}
                 onUpdateTaskStatus={(taskId: string, status: TaskStatus) =>
                   handleUpdateTask(activeTeam.id, taskId, { status })
@@ -354,6 +422,7 @@ export default function App() {
               <TeacherDashboardView
                 teams={workshopState.teams}
                 lastReport={workshopState.lastReport}
+                backendAvailable={backendAvailable}
                 onReportGenerated={handleReportGenerated}
                 onCreateTaskForTeam={handleCreateTask}
                 onSendTeacherNote={handleSendTeacherNote}

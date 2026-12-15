@@ -30,6 +30,7 @@ import { CreatureSvg } from './CreatureSvg.tsx';
 interface TeacherDashboardViewProps {
   teams: TeamGroup[];
   lastReport: ClassroomAIReport | null;
+  backendAvailable?: boolean;
   onReportGenerated: (report: ClassroomAIReport) => void;
   onCreateTaskForTeam: (teamId: number, task: Omit<TeamTask, 'id' | 'updatedAt'>) => Promise<void>;
   onSendTeacherNote: (teamId: number, note: string) => Promise<void>;
@@ -74,6 +75,7 @@ function lightSummary(team: TeamGroup): { label: string; toneClass: string } {
 export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
   teams,
   lastReport,
+  backendAvailable = true,
   onReportGenerated,
   onCreateTaskForTeam,
   onSendTeacherNote,
@@ -97,6 +99,11 @@ const handleReviewHelp = async (
   teamId: number,
   decision: 'approve' | 'reject'
 ) => {
+  if (!backendAvailable) {
+    setErrorMsg('A autorização de IA requer o servidor ativo com GEMINI_API_KEY.');
+    return;
+  }
+
   setReviewingTeamId(teamId);
   setErrorMsg('');
 
@@ -111,7 +118,10 @@ const handleReviewHelp = async (
       }),
     });
 
-    const data = (await res.json()) as { error?: string };
+    const contentType = res.headers.get('content-type') || '';
+    const data = contentType.includes('application/json')
+      ? ((await res.json()) as { error?: string })
+      : {};
 
     if (!res.ok) {
       throw new Error(data.error || 'Erro ao responder ao pedido.');
@@ -144,10 +154,21 @@ const handleReviewHelp = async (
   }, [selectedTeamId, selectedInsight?.teacherScript, selectedTeam?.teacherNote]);
 
   const runClassroomAnalysis = async () => {
+    if (!backendAvailable) {
+      setErrorMsg(
+        'Esta versão pública no GitHub Pages funciona em modo estático local (sem servidor Node/Gemini). Para análise automática por IA, execute o servidor com GEMINI_API_KEY.'
+      );
+      return;
+    }
+
     setAnalyzingAll(true);
     setErrorMsg('');
     try {
       const res = await fetch('/api/ai/analyze-classroom', { method: 'POST' });
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        throw new Error('Servidor de IA indisponível neste alojamento estático.');
+      }
       const data = (await res.json()) as ClassroomAIReport & { error?: string };
       if (!res.ok) {
         throw new Error(data.error || 'Falha ao analisar a turma.');
@@ -161,10 +182,21 @@ const handleReviewHelp = async (
   };
 
   const runSingleTeamAnalysis = async (teamId: number) => {
+    if (!backendAvailable) {
+      setErrorMsg(
+        'Esta versão pública no GitHub Pages funciona em modo estático local (sem servidor Node/Gemini). Para análise automática por IA, execute o servidor com GEMINI_API_KEY.'
+      );
+      return;
+    }
+
     setAnalyzingTeamId(teamId);
     setErrorMsg('');
     try {
       const res = await fetch(`/api/ai/analyze-team/${teamId}`, { method: 'POST' });
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        throw new Error('Servidor de IA indisponível neste alojamento estático.');
+      }
       const data = (await res.json()) as TeamAIInsight & { error?: string };
       if (!res.ok) {
         throw new Error(data.error || 'Falha ao analisar a equipa.');
@@ -190,14 +222,14 @@ const handleReviewHelp = async (
     }
   };
 
-  // Automatically trigger AI analysis on first visit if no report exists yet
+  // Automatically trigger AI analysis on first visit if backend is active and no report exists yet
   useEffect(() => {
-    if (!lastReport && !autoTriggeredRef.current) {
+    if (backendAvailable && !lastReport && !autoTriggeredRef.current) {
       autoTriggeredRef.current = true;
       void runClassroomAnalysis();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [backendAvailable]);
 
   // Aggregate KPIs
   const totalTasks = teams.reduce((acc, t) => acc + t.tasks.length, 0);
