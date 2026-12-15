@@ -9,10 +9,15 @@ import {
   Send,
   ArrowUpRight,
 } from 'lucide-react';
+import type { User } from 'firebase/auth';
 import type {
+  ClassStudent,
   ClassroomAIReport,
+  ExcelStudentDraft,
+  SchoolClass,
   TaskPhase,
   TaskPriority,
+  TaskStatus,
   TeamAIInsight,
   TeamGroup,
   TeamTask,
@@ -24,15 +29,43 @@ import {
   getWordCount,
   PHASE_LABELS,
   PRIORITY_LABELS,
+  STATUS_LABELS,
 } from '../utils/teamHelpers.ts';
 import { CreatureSvg } from './CreatureSvg.tsx';
+import { TeacherClassManager } from './TeacherClassManager.tsx';
 
 interface TeacherDashboardViewProps {
   teams: TeamGroup[];
   lastReport: ClassroomAIReport | null;
   backendAvailable?: boolean;
+  authReady: boolean;
+  firebaseUser: User | null;
+  isAuthorizedTeacher: boolean;
+  classes: SchoolClass[];
+  activeClassId: string;
+  students: ClassStudent[];
+  syncingFirebase: boolean;
+  onSignInTeacher: () => Promise<void>;
+  onSignOutTeacher: () => Promise<void>;
+  onSelectClass: (classId: string) => Promise<void>;
+  onCreateClass: (params: {
+    name: string;
+    schoolYear: string;
+    schoolName: string;
+    notes: string;
+    copyCurrentTeams: boolean;
+  }) => Promise<void>;
+  onImportExcelStudents: (
+    drafts: ExcelStudentDraft[],
+    replaceExisting: boolean
+  ) => Promise<void>;
+  onSaveStudent: (
+    student: Omit<ClassStudent, 'id' | 'classId' | 'ownerUid'> & { id?: string }
+  ) => Promise<void>;
+  onDeleteStudent: (studentId: string) => Promise<void>;
   onReportGenerated: (report: ClassroomAIReport) => void;
   onCreateTaskForTeam: (teamId: number, task: Omit<TeamTask, 'id' | 'updatedAt'>) => Promise<void>;
+  onUpdateTaskStatusForTeam: (teamId: number, taskId: string, status: TaskStatus) => Promise<void>;
   onSendTeacherNote: (teamId: number, note: string) => Promise<void>;
   onOpenTeamWorkshop: (teamId: number) => void;
 }
@@ -76,12 +109,28 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
   teams,
   lastReport,
   backendAvailable = true,
+  authReady,
+  firebaseUser,
+  isAuthorizedTeacher,
+  classes,
+  activeClassId,
+  students,
+  syncingFirebase,
+  onSignInTeacher,
+  onSignOutTeacher,
+  onSelectClass,
+  onCreateClass,
+  onImportExcelStudents,
+  onSaveStudent,
+  onDeleteStudent,
   onReportGenerated,
   onCreateTaskForTeam,
+  onUpdateTaskStatusForTeam,
   onSendTeacherNote,
   onOpenTeamWorkshop,
 }) => {
   const [selectedTeamId, setSelectedTeamId] = useState<number>(teams[0]?.id ?? 1);
+  const [teamDetailView, setTeamDetailView] = useState<'all_data' | 'ai_coaching'>('all_data');
   const [analyzingAll, setAnalyzingAll] = useState(false);
   const [analyzingTeamId, setAnalyzingTeamId] = useState<number | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
@@ -303,6 +352,25 @@ const handleReviewHelp = async (
           </button>
         </div>
       </div>
+
+      {/* Firebase Database Manager: Teacher Login, Classes, Excel Student Upload & 5 Teams */}
+      <TeacherClassManager
+        authReady={authReady}
+        user={firebaseUser}
+        isAuthorizedTeacher={isAuthorizedTeacher}
+        classes={classes}
+        activeClassId={activeClassId}
+        students={students}
+        teams={teams}
+        syncingFirebase={syncingFirebase}
+        onSignIn={onSignInTeacher}
+        onSignOut={onSignOutTeacher}
+        onSelectClass={onSelectClass}
+        onCreateClass={onCreateClass}
+        onImportExcelStudents={onImportExcelStudents}
+        onSaveStudent={onSaveStudent}
+        onDeleteStudent={onDeleteStudent}
+      />
 
       {/* Error feedback if Gemini call fails */}
       {errorMsg && (
@@ -552,7 +620,7 @@ const handleReviewHelp = async (
           </div>
         </div>
 
-        {/* Personalized Team AI Coaching Panel */}
+        {/* Complete Team Data & Personalized AI Coaching Panel */}
         {selectedTeam && (
           <section className="xl:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-5">
             <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 dark:border-slate-800 pb-4">
@@ -564,7 +632,9 @@ const handleReviewHelp = async (
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
                     Criatura: {selectedTeam.creature.nome || 'Sem nome'} ·{' '}
-                    {selectedTeam.members.map((m) => m.name).join(', ')}
+                    {selectedTeam.members.length > 0
+                      ? selectedTeam.members.map((m) => m.name).join(', ')
+                      : 'Sem alunos atribuídos'}
                   </p>
                 </div>
               </div>
@@ -592,131 +662,182 @@ const handleReviewHelp = async (
               </div>
             </div>
 
-            {isSelectedStale && (
-              <p className="text-xs text-amber-700 dark:text-amber-400">
-                Esta equipa alterou tarefas ou texto após a última análise. Clique em «Reanalisar equipa» para atualizar.
-              </p>
-            )}
+            {/* Sub-view Switcher: Complete Team Data vs AI Coaching */}
+            <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
+              <button
+                type="button"
+                onClick={() => setTeamDetailView('all_data')}
+                className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors ${
+                  teamDetailView === 'all_data'
+                    ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+                }`}
+              >
+                Todos os dados da equipa
+              </button>
+              <button
+                type="button"
+                onClick={() => setTeamDetailView('ai_coaching')}
+                className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors ${
+                  teamDetailView === 'ai_coaching'
+                    ? 'bg-blue-600 text-white'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+                }`}
+              >
+                Diagnóstico IA e Sugestões
+              </button>
+            </div>
 
-            {!selectedInsight ? (
-              <div className="py-8 text-center space-y-3">
-                <p className="text-sm text-slate-500 dark:text-slate-400">
-                  {analyzingAll
-                    ? 'A gerar diagnóstico personalizado com IA…'
-                    : 'Ainda não existe diagnóstico IA para esta equipa.'}
-                </p>
-                {!analyzingAll && (
-                  <button
-                    type="button"
-                    onClick={() => runSingleTeamAnalysis(selectedTeam.id)}
-                    className="px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-semibold"
-                  >
-                    Analisar esta equipa agora
-                  </button>
-                )}
-              </div>
-            ) : (
-              <>
-                {/* Rubric 1-5 */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                  {(
-                    [
-                      ['criatividade', 'Criatividade'],
-                      ['estrutura', 'Estrutura'],
-                      ['colaboracao', 'Colaboração'],
-                      ['revisao', 'Revisão'],
-                    ] as const
-                  ).map(([key, label]) => {
-                    const score = selectedInsight.rubricScores[key];
-                    return (
-                      <div key={key} className="bg-slate-50 dark:bg-slate-800/60 rounded-xl p-3 space-y-1.5">
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="text-slate-600 dark:text-slate-300">{label}</span>
-                          <span className="font-mono-tabular font-semibold text-slate-900 dark:text-slate-100">
-                            {score}/5
-                          </span>
-                        </div>
-                        <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+            {teamDetailView === 'all_data' ? (
+              <div className="space-y-4">
+                {/* 1. Membros / Alunos da equipa */}
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-2">
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Alunos e funções da equipa ({selectedTeam.members.length})
+                  </h4>
+                  {selectedTeam.members.length === 0 ? (
+                    <p className="text-xs text-slate-500">Nenhum aluno atribuído a esta equipa.</p>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {selectedTeam.members.map((m) => {
+                        const stu = students.find((s) => s.id === m.id);
+                        return (
                           <div
-                            className="h-full bg-blue-600 dark:bg-blue-400"
-                            style={{ width: `${(score / 5) * 100}%` }}
-                          />
-                        </div>
-                      </div>
-                    );
-                  })}
+                            key={m.id}
+                            className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 dark:bg-slate-800/50 px-3 py-2 text-xs"
+                          >
+                            <span className="font-semibold text-slate-900 dark:text-slate-100">
+                              {stu?.studentNumber ? `${stu.studentNumber} · ` : ''}
+                              {m.name}
+                            </span>
+                            <span className="text-slate-500 dark:text-slate-400">
+                              {m.role || 'Elemento'}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
 
-                <div className="space-y-1.5">
-                  <h4 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                    Diagnóstico personalizado
-                  </h4>
-                  <p className="text-sm text-slate-800 dark:text-slate-200 leading-relaxed">
-                    {selectedInsight.summary}
+                {/* 2. Criatura & Plano */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-1.5 text-xs">
+                    <h4 className="font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      Perfil da Criatura
+                    </h4>
+                    <p><span className="font-semibold">Nome:</span> {selectedTeam.creature.nome || '—'}</p>
+                    <p><span className="font-semibold">Olhos:</span> {selectedTeam.creature.olhos} · <span className="font-semibold">Extra:</span> {selectedTeam.creature.extra}</p>
+                    <p><span className="font-semibold">Traços:</span> {selectedTeam.creature.tracos.join(', ') || '—'}</p>
+                    <p><span className="font-semibold">Gosta de:</span> {selectedTeam.creature.gosta.join(', ') || '—'}</p>
+                  </div>
+
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-1.5 text-xs">
+                    <h4 className="font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      Plano da História
+                    </h4>
+                    <p><span className="font-semibold">Quem:</span> {selectedTeam.plano.quem || '—'}</p>
+                    <p><span className="font-semibold">Onde:</span> {selectedTeam.plano.onde || '—'}</p>
+                    <p><span className="font-semibold">Problema:</span> {selectedTeam.plano.problema || '—'}</p>
+                    <p><span className="font-semibold">Solução:</span> {selectedTeam.plano.solucao || '—'}</p>
+                  </div>
+                </div>
+
+                {/* 3. História completa & Ajuda do robô */}
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-2 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      História completa ({getWordCount(selectedTeam.texto)} palavras)
+                    </h4>
+                    <span className="text-slate-500">
+                      Título: {selectedTeam.titulo || 'Sem título'}
+                    </span>
+                  </div>
+                  <p className="text-sm text-slate-800 dark:text-slate-200 whitespace-pre-wrap leading-relaxed bg-slate-50 dark:bg-slate-800/40 rounded-lg p-3">
+                    {selectedTeam.texto.trim() || 'A equipa ainda não escreveu o texto da história.'}
+                  </p>
+                  <p className="text-slate-600 dark:text-slate-300">
+                    <span className="font-semibold">Ajuda do robô:</span>{' '}
+                    {selectedTeam.ajuda.pedido || 'Sem sugestão registada'}{' '}
+                    {selectedTeam.ajuda.usamos
+                      ? `(Usaram: ${selectedTeam.ajuda.usamos === 'sim' ? 'Sim' : 'Não'})`
+                      : ''}
                   </p>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div className="space-y-2">
-                    <h4 className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">
-                      Pontos fortes observados
-                    </h4>
-                    <ul className="list-disc pl-4 text-xs text-slate-700 dark:text-slate-300 space-y-1.5 leading-relaxed">
-                      {selectedInsight.strengths.map((s, idx) => (
-                        <li key={idx}>{s}</li>
+                {/* 4. Tarefas da equipa */}
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-2 text-xs">
+                  <h4 className="font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Tarefas da equipa ({selectedTeam.tasks.length})
+                  </h4>
+                  {selectedTeam.tasks.length === 0 ? (
+                    <p className="text-slate-500">Sem tarefas registadas.</p>
+                  ) : (
+                    <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {selectedTeam.tasks.map((task) => (
+                        <div key={task.id} className="py-2 flex items-center justify-between gap-3">
+                          <div className="min-w-0">
+                            <p className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                              {task.title}
+                            </p>
+                            <p className="text-slate-500 truncate">
+                              {PHASE_LABELS[task.phase]} · {task.assignee} · Prioridade {PRIORITY_LABELS[task.priority]}
+                            </p>
+                          </div>
+                          <select
+                            aria-label={`Estado da tarefa ${task.title}`}
+                            value={task.status}
+                            onChange={(e) =>
+                              void onUpdateTaskStatusForTeam(
+                                selectedTeam.id,
+                                task.id,
+                                e.target.value as TaskStatus
+                              )
+                            }
+                            className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-medium shrink-0"
+                          >
+                            {(['todo', 'doing', 'done'] as TaskStatus[]).map((st) => (
+                              <option key={st} value={st}>
+                                {STATUS_LABELS[st]}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
                       ))}
-                    </ul>
-                  </div>
-
-                  <div className="space-y-2">
-                    <h4 className="text-xs font-semibold text-blue-700 dark:text-blue-400">
-                      Melhorias personalizadas sugeridas
-                    </h4>
-                    <ul className="list-disc pl-4 text-xs text-slate-700 dark:text-slate-300 space-y-1.5 leading-relaxed">
-                      {selectedInsight.personalizedImprovements.map((imp, idx) => (
-                        <li key={idx}>{imp}</li>
-                      ))}
-                    </ul>
-                  </div>
+                    </div>
+                  )}
                 </div>
 
-                {/* Suggested Task Push */}
-                <div className="bg-slate-50 dark:bg-slate-800/60 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="space-y-1">
-                    <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                      Tarefa personalizada sugerida · {PHASE_LABELS[selectedInsight.suggestedTask.phase]} · Prioridade{' '}
-                      {PRIORITY_LABELS[selectedInsight.suggestedTask.priority]}
-                    </p>
-                    <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                      {selectedInsight.suggestedTask.title}
-                    </p>
-                    {selectedInsight.suggestedTask.description && (
-                      <p className="text-xs text-slate-600 dark:text-slate-300">
-                        {selectedInsight.suggestedTask.description}
-                      </p>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleAddSuggestedTask}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-semibold hover:opacity-90 whitespace-nowrap shrink-0"
-                  >
-                    <PlusCircle className="w-3.5 h-3.5" />
-                    Adicionar ao quadro
-                  </button>
+                {/* 5. Revisão por pares, Semáforo e Reflexão */}
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-1.5 text-xs">
+                  <h4 className="font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Revisão por Pares, Semáforo e Reflexão
+                  </h4>
+                  <p>
+                    <span className="font-semibold">Critérios cumpridos:</span>{' '}
+                    {selectedTeam.rever.filter(Boolean).length}/4 ·{' '}
+                    <span className="font-semibold">Revisto por:</span>{' '}
+                    {selectedTeam.revisao.reviewerGroup ? `Equipa ${selectedTeam.revisao.reviewerGroup}` : '—'}
+                  </p>
+                  <p><span className="font-semibold">O que gostaram:</span> {selectedTeam.revisao.gostamos || '—'}</p>
+                  <p><span className="font-semibold">A melhorar:</span> {selectedTeam.revisao.melhorar || '—'}</p>
+                  <p>
+                    <span className="font-semibold">Semáforo:</span> {lightSummary(selectedTeam).label} (IA: {selectedTeam.luz.enganar || '—'} · Revisão: {selectedTeam.luz.rever || '—'})
+                  </p>
+                  <p><span className="font-semibold">O que aprenderam sobre a IA:</span> {selectedTeam.aprendemos || '—'}</p>
                 </div>
 
-                {/* Direct Coaching Message to Team Tablet */}
+                {/* Direct teacher note even in all_data view */}
                 <form onSubmit={handleSendNote} className="space-y-2 pt-1">
                   <label
-                    htmlFor="teacher-script-input"
+                    htmlFor="teacher-script-input-all"
                     className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
                   >
-                    Enviar orientação personalizada para o tablet da equipa
+                    Enviar orientação personalizada para esta equipa
                   </label>
                   <div className="flex flex-col sm:flex-row gap-2">
                     <textarea
-                      id="teacher-script-input"
+                      id="teacher-script-input-all"
                       rows={2}
                       value={noteDraft}
                       onChange={(e) => setNoteDraft(e.target.value)}
@@ -737,6 +858,156 @@ const handleReviewHelp = async (
                     </p>
                   )}
                 </form>
+              </div>
+            ) : (
+              <>
+                {isSelectedStale && (
+                  <p className="text-xs text-amber-700 dark:text-amber-400">
+                    Esta equipa alterou tarefas ou texto após a última análise. Clique em «Reanalisar equipa» para atualizar.
+                  </p>
+                )}
+
+                {!selectedInsight ? (
+                  <div className="py-8 text-center space-y-3">
+                    <p className="text-sm text-slate-500 dark:text-slate-400">
+                      {analyzingAll
+                        ? 'A gerar diagnóstico personalizado com IA…'
+                        : 'Ainda não existe diagnóstico IA para esta equipa.'}
+                    </p>
+                    {!analyzingAll && (
+                      <button
+                        type="button"
+                        onClick={() => runSingleTeamAnalysis(selectedTeam.id)}
+                        className="px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-semibold"
+                      >
+                        Analisar esta equipa agora
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <>
+                    {/* Rubric 1-5 */}
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      {(
+                        [
+                          ['criatividade', 'Criatividade'],
+                          ['estrutura', 'Estrutura'],
+                          ['colaboracao', 'Colaboração'],
+                          ['revisao', 'Revisão'],
+                        ] as const
+                      ).map(([key, label]) => {
+                        const score = selectedInsight.rubricScores[key];
+                        return (
+                          <div key={key} className="bg-slate-50 dark:bg-slate-800/60 rounded-xl p-3 space-y-1.5">
+                            <div className="flex items-center justify-between text-xs">
+                              <span className="text-slate-600 dark:text-slate-300">{label}</span>
+                              <span className="font-mono-tabular font-semibold text-slate-900 dark:text-slate-100">
+                                {score}/5
+                              </span>
+                            </div>
+                            <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                              <div
+                                className="h-full bg-blue-600 dark:bg-blue-400"
+                                style={{ width: `${(score / 5) * 100}%` }}
+                              />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <h4 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                        Diagnóstico personalizado
+                      </h4>
+                      <p className="text-sm text-slate-800 dark:text-slate-200 leading-relaxed">
+                        {selectedInsight.summary}
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div className="space-y-2">
+                        <h4 className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                          Pontos fortes observados
+                        </h4>
+                        <ul className="list-disc pl-4 text-xs text-slate-700 dark:text-slate-300 space-y-1.5 leading-relaxed">
+                          {selectedInsight.strengths.map((s, idx) => (
+                            <li key={idx}>{s}</li>
+                          ))}
+                        </ul>
+                      </div>
+
+                      <div className="space-y-2">
+                        <h4 className="text-xs font-semibold text-blue-700 dark:text-blue-400">
+                          Melhorias personalizadas sugeridas
+                        </h4>
+                        <ul className="list-disc pl-4 text-xs text-slate-700 dark:text-slate-300 space-y-1.5 leading-relaxed">
+                          {selectedInsight.personalizedImprovements.map((imp, idx) => (
+                            <li key={idx}>{imp}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    </div>
+
+                    {/* Suggested Task Push */}
+                    <div className="bg-slate-50 dark:bg-slate-800/60 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="space-y-1">
+                        <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                          Tarefa personalizada sugerida · {PHASE_LABELS[selectedInsight.suggestedTask.phase]} · Prioridade{' '}
+                          {PRIORITY_LABELS[selectedInsight.suggestedTask.priority]}
+                        </p>
+                        <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                          {selectedInsight.suggestedTask.title}
+                        </p>
+                        {selectedInsight.suggestedTask.description && (
+                          <p className="text-xs text-slate-600 dark:text-slate-300">
+                            {selectedInsight.suggestedTask.description}
+                          </p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleAddSuggestedTask}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-semibold hover:opacity-90 whitespace-nowrap shrink-0"
+                      >
+                        <PlusCircle className="w-3.5 h-3.5" />
+                        Adicionar ao quadro
+                      </button>
+                    </div>
+
+                    {/* Direct Coaching Message to Team Tablet */}
+                    <form onSubmit={handleSendNote} className="space-y-2 pt-1">
+                      <label
+                        htmlFor="teacher-script-input"
+                        className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+                      >
+                        Enviar orientação personalizada para o tablet da equipa
+                      </label>
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <textarea
+                          id="teacher-script-input"
+                          rows={2}
+                          value={noteDraft}
+                          onChange={(e) => setNoteDraft(e.target.value)}
+                          placeholder="Escreva uma dica curta e encorajadora para esta equipa…"
+                          className="flex-1 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 p-3 text-xs text-slate-900 dark:text-slate-100"
+                        />
+                        <button
+                          type="submit"
+                          className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold whitespace-nowrap shrink-0 self-end sm:self-stretch"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          Enviar dica
+                        </button>
+                      </div>
+                      {actionFeedback && (
+                        <p role="status" className="text-xs text-emerald-700 dark:text-emerald-400">
+                          {actionFeedback}
+                        </p>
+                      )}
+                    </form>
+                  </>
+                )}
               </>
             )}
           </section>

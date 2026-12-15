@@ -131,3 +131,48 @@ export interface WorkshopState {
   teams: TeamGroup[];
   lastReport: ClassroomAIReport | null;
 }
+
+export interface TeacherProfile {
+  uid: string;
+  email: string;
+  displayName: string;
+  activeClassId: string;
+}
+
+export interface SchoolClass {
+  id: string;
+  ownerUid: string;
+  ownerEmail: string;
+  name: string;
+  schoolYear: string;
+  schoolName: string;
+  notes: string;
+  teamCount: number;
+  studentCount: number;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export type StudentTeamNumber = 0 | 1 | 2 | 3 | 4 | 5;
+
+export interface ClassStudent {
+  id: string;
+  classId: string;
+  ownerUid: string;
+  name: string;
+  studentNumber: string;
+  teamNumber: StudentTeamNumber;
+  role: string;
+  notes: string;
+  importSource: 'manual' | 'excel';
+}
+
+export interface ExcelStudentDraft {
+  tempId: string;
+  name: string;
+  studentNumber: string;
+  teamNumber: StudentTeamNumber;
+  role: string;
+  notes: string;
+}
+

@@ -1,0 +1,376 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidTeamId(id) {
+      return id is string && id.matches('^team-[1-5]$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    // Single registered teacher (bootstrapped email + verified check or explicit admins doc)
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'martaralmeida79@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isTeacher() {
+      return isAdmin();
+    }
+
+    function isClassOwnerExisting(classId) {
+      return exists(/databases/$(database)/documents/classes/$(classId)) &&
+        get(/databases/$(database)/documents/classes/$(classId)).data.ownerUid == request.auth.uid;
+    }
+
+    function isClassOwnerAfter(classId) {
+      return existsAfter(/databases/$(database)/documents/classes/$(classId)) &&
+        getAfter(/databases/$(database)/documents/classes/$(classId)).data.ownerUid == request.auth.uid;
+    }
+
+    // Entity validation helpers (no resource/diff inside)
+    function isValidTeacherProfile(data, teacherId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'activeClassId', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'activeClassId', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid == teacherId && data.uid == request.auth.uid && data.uid.size() <= 128 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        data.displayName is string && data.displayName.size() <= 120 &&
+        data.activeClassId is string && data.activeClassId.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSchoolClass(data, classId) {
+      return data.keys().hasAll(['id', 'ownerUid', 'ownerEmail', 'name', 'schoolYear', 'schoolName', 'notes', 'teamCount', 'studentCount', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'ownerUid', 'ownerEmail', 'name', 'schoolYear', 'schoolName', 'notes', 'teamCount', 'studentCount', 'createdAt', 'updatedAt']) &&
+        data.id is string && data.id == classId && isValidId(data.id) &&
+        data.ownerUid is string && data.ownerUid == request.auth.uid && data.ownerUid.size() <= 128 &&
+        data.ownerEmail is string && data.ownerEmail.size() >= 3 && data.ownerEmail.size() <= 200 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.schoolYear is string && data.schoolYear.size() <= 30 &&
+        data.schoolName is string && data.schoolName.size() <= 120 &&
+        data.notes is string && data.notes.size() <= 500 &&
+        data.teamCount is int && data.teamCount == 5 &&
+        data.studentCount is int && data.studentCount >= 0 && data.studentCount <= 200 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidClassStudent(data, classId, studentId) {
+      return data.keys().hasAll(['id', 'classId', 'ownerUid', 'name', 'studentNumber', 'teamNumber', 'role', 'notes', 'importSource', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'classId', 'ownerUid', 'name', 'studentNumber', 'teamNumber', 'role', 'notes', 'importSource', 'createdAt', 'updatedAt']) &&
+        data.id is string && data.id == studentId && isValidId(data.id) &&
+        data.classId is string && data.classId == classId && isValidId(data.classId) &&
+        data.ownerUid is string && data.ownerUid == request.auth.uid && data.ownerUid.size() <= 128 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+        data.studentNumber is string && data.studentNumber.size() <= 30 &&
+        data.teamNumber is int && data.teamNumber >= 0 && data.teamNumber <= 5 &&
+        data.role is string && data.role.size() <= 40 &&
+        data.notes is string && data.notes.size() <= 300 &&
+        data.importSource in ['manual', 'excel'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCreatureMap(c) {
+      return c is map &&
+        c.keys().hasAll(['nome', 'cor', 'olhos', 'extra', 'tracos', 'gosta']) &&
+        c.keys().hasOnly(['nome', 'cor', 'olhos', 'extra', 'tracos', 'gosta']) &&
+        c.nome is string && c.nome.size() <= 80 &&
+        c.cor is string && c.cor.size() <= 20 &&
+        c.olhos in ['1', '2', '3'] &&
+        c.extra in ['orelhas', 'antenas', 'asas'] &&
+        c.tracos is list && c.tracos.size() <= 10 && (c.tracos.size() == 0 || (c.tracos[0] is string && c.tracos[0].size() <= 40)) &&
+        c.gosta is list && c.gosta.size() <= 10 && (c.gosta.size() == 0 || (c.gosta[0] is string && c.gosta[0].size() <= 60));
+    }
+
+    function isValidPlanMap(p) {
+      return p is map &&
+        p.keys().hasAll(['quem', 'onde', 'problema', 'solucao']) &&
+        p.keys().hasOnly(['quem', 'onde', 'problema', 'solucao']) &&
+        p.quem is string && p.quem.size() <= 300 &&
+        p.onde is string && p.onde.size() <= 300 &&
+        p.problema is string && p.problema.size() <= 400 &&
+        p.solucao is string && p.solucao.size() <= 400;
+    }
+
+    function isValidAjudaMap(a) {
+      return a is map &&
+        a.keys().hasAll(['pedido', 'usamos']) &&
+        a.keys().hasOnly(['pedido', 'usamos', 'status', 'helpType', 'suggestion', 'whyItHelps', 'requestedAt', 'reviewedAt']) &&
+        a.pedido is string && a.pedido.size() <= 300 &&
+        a.usamos in ['', 'sim', 'nao'] &&
+        (!('status' in a) || a.status in ['none', 'pending', 'approved', 'rejected', 'answered']) &&
+        (!('helpType' in a) || a.helpType in ['palavra', 'rima', 'ideia']) &&
+        (!('suggestion' in a) || (a.suggestion is string && a.suggestion.size() <= 300)) &&
+        (!('whyItHelps' in a) || (a.whyItHelps is string && a.whyItHelps.size() <= 400)) &&
+        (!('requestedAt' in a) || (a.requestedAt is string && a.requestedAt.size() <= 64)) &&
+        (!('reviewedAt' in a) || (a.reviewedAt is string && a.reviewedAt.size() <= 64));
+    }
+
+    function isValidRevisaoMap(r) {
+      return r is map &&
+        r.keys().hasAll(['gostamos', 'melhorar', 'reviewerGroup']) &&
+        r.keys().hasOnly(['gostamos', 'melhorar', 'reviewerGroup']) &&
+        r.gostamos is string && r.gostamos.size() <= 600 &&
+        r.melhorar is string && r.melhorar.size() <= 600 &&
+        (r.reviewerGroup == null || (r.reviewerGroup is int && r.reviewerGroup >= 1 && r.reviewerGroup <= 5));
+    }
+
+    function isValidLuzMap(l) {
+      return l is map &&
+        l.keys().hasAll(['enganar', 'rever']) &&
+        l.keys().hasOnly(['enganar', 'rever']) &&
+        l.enganar in ['', 'verde', 'amarelo', 'vermelho'] &&
+        l.rever in ['', 'verde', 'amarelo', 'vermelho'];
+    }
+
+    function isValidMembersList(m) {
+      return m is list && m.size() <= 12 && (
+        m.size() == 0 || (
+          m[0] is map &&
+          m[0].keys().hasAll(['id', 'name', 'role']) &&
+          m[0].keys().hasOnly(['id', 'name', 'role']) &&
+          m[0].id is string && m[0].id.size() <= 128 &&
+          m[0].name is string && m[0].name.size() <= 100 &&
+          m[0].role is string && m[0].role.size() <= 40
+        )
+      );
+    }
+
+    function isValidClassTeam(data, classId, teamId) {
+      return data.keys().hasAll(['id', 'classId', 'ownerUid', 'teamNumber', 'name', 'members', 'creature', 'plano', 'titulo', 'texto', 'ajuda', 'rever', 'revisao', 'luz', 'aprendemos', 'teacherNote', 'lastActivityAt', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'classId', 'ownerUid', 'teamNumber', 'name', 'members', 'creature', 'plano', 'titulo', 'texto', 'ajuda', 'rever', 'revisao', 'luz', 'aprendemos', 'teacherNote', 'lastActivityAt', 'createdAt', 'updatedAt']) &&
+        data.id is string && data.id == teamId && isValidTeamId(data.id) &&
+        data.classId is string && data.classId == classId && isValidId(data.classId) &&
+        data.ownerUid is string && data.ownerUid == request.auth.uid && data.ownerUid.size() <= 128 &&
+        data.teamNumber is int && data.teamNumber >= 1 && data.teamNumber <= 5 &&
+        data.id == 'team-' + string(data.teamNumber) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+        isValidMembersList(data.members) &&
+        isValidCreatureMap(data.creature) &&
+        isValidPlanMap(data.plano) &&
+        data.titulo is string && data.titulo.size() <= 120 &&
+        data.texto is string && data.texto.size() <= 6000 &&
+        isValidAjudaMap(data.ajuda) &&
+        data.rever is list && data.rever.size() == 4 && data.rever[0] is bool && data.rever[1] is bool && data.rever[2] is bool && data.rever[3] is bool &&
+        isValidRevisaoMap(data.revisao) &&
+        isValidLuzMap(data.luz) &&
+        data.aprendemos is string && data.aprendemos.size() <= 1000 &&
+        data.teacherNote is string && data.teacherNote.size() <= 1000 &&
+        data.lastActivityAt is string && data.lastActivityAt.size() <= 64 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidClassTeamTask(data, classId, teamId, taskId) {
+      return data.keys().hasAll(['id', 'classId', 'teamId', 'ownerUid', 'title', 'description', 'phase', 'status', 'assignee', 'priority', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'classId', 'teamId', 'ownerUid', 'title', 'description', 'phase', 'status', 'assignee', 'priority', 'createdAt', 'updatedAt']) &&
+        data.id is string && data.id == taskId && isValidId(data.id) &&
+        data.classId is string && data.classId == classId && isValidId(data.classId) &&
+        data.teamId is string && data.teamId == teamId && isValidTeamId(data.teamId) &&
+        data.ownerUid is string && data.ownerUid == request.auth.uid && data.ownerUid.size() <= 128 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+        data.description is string && data.description.size() <= 400 &&
+        data.phase in ['criatura', 'plano', 'historia', 'revisao', 'entrega'] &&
+        data.status in ['todo', 'doing', 'done'] &&
+        data.assignee is string && data.assignee.size() <= 60 &&
+        data.priority in ['alta', 'media', 'baixa'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidClassReport(data, classId, reportId) {
+      return data.keys().hasAll(['id', 'classId', 'ownerUid', 'generatedAt', 'classOverview', 'classPriorityAction', 'collaborationHighlight', 'teams', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'classId', 'ownerUid', 'generatedAt', 'classOverview', 'classPriorityAction', 'collaborationHighlight', 'teams', 'createdAt', 'updatedAt']) &&
+        data.id is string && data.id == reportId && isValidId(data.id) &&
+        data.classId is string && data.classId == classId && isValidId(data.classId) &&
+        data.ownerUid is string && data.ownerUid == request.auth.uid && data.ownerUid.size() <= 128 &&
+        data.generatedAt is string && data.generatedAt.size() <= 64 &&
+        data.classOverview is string && data.classOverview.size() <= 2000 &&
+        data.classPriorityAction is string && data.classPriorityAction.size() <= 1000 &&
+        data.collaborationHighlight is string && data.collaborationHighlight.size() <= 1000 &&
+        data.teams is list && data.teams.size() <= 5 && (data.teams.size() == 0 || data.teams[0] is map) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Teacher profile collection (PII isolated to owner/teacher)
+    match /teachers/{teacherId} {
+      allow get: if isTeacher() && isValidId(teacherId) && teacherId == request.auth.uid && existing().uid == request.auth.uid;
+      allow list: if isTeacher() && existing().uid == request.auth.uid;
+      allow create: if isTeacher() && isValidId(teacherId) && teacherId == request.auth.uid &&
+        isValidTeacherProfile(incoming(), teacherId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isTeacher() && isValidId(teacherId) && teacherId == request.auth.uid &&
+        existing().uid == request.auth.uid &&
+        isValidTeacherProfile(incoming(), teacherId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'activeClassId', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // Classes collection
+    match /classes/{classId} {
+      allow get: if isTeacher() && isValidId(classId) && existing().ownerUid == request.auth.uid;
+      allow list: if isTeacher() && existing().ownerUid == request.auth.uid;
+      allow create: if isTeacher() && isValidId(classId) &&
+        isValidSchoolClass(incoming(), classId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isTeacher() && isValidId(classId) &&
+        existing().ownerUid == request.auth.uid &&
+        isValidSchoolClass(incoming(), classId) &&
+        incoming().id == existing().id &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().ownerEmail == existing().ownerEmail &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'schoolYear', 'schoolName', 'notes', 'studentCount', 'updatedAt']);
+      allow delete: if isTeacher() && isValidId(classId) && existing().ownerUid == request.auth.uid;
+
+      // Students subcollection (Excel import & manual registration)
+      match /students/{studentId} {
+        allow get: if isTeacher() && isValidId(classId) && isValidId(studentId) &&
+          existing().ownerUid == request.auth.uid &&
+          isClassOwnerExisting(classId);
+        allow list: if isTeacher() && isValidId(classId) &&
+          existing().ownerUid == request.auth.uid &&
+          isClassOwnerExisting(classId);
+        allow create: if isTeacher() && isValidId(classId) && isValidId(studentId) &&
+          isValidClassStudent(incoming(), classId, studentId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isClassOwnerAfter(classId);
+        allow update: if isTeacher() && isValidId(classId) && isValidId(studentId) &&
+          existing().ownerUid == request.auth.uid &&
+          isValidClassStudent(incoming(), classId, studentId) &&
+          incoming().id == existing().id &&
+          incoming().classId == existing().classId &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          isClassOwnerExisting(classId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'studentNumber', 'teamNumber', 'role', 'notes', 'importSource', 'updatedAt']);
+        allow delete: if isTeacher() && isValidId(classId) && isValidId(studentId) &&
+          existing().ownerUid == request.auth.uid &&
+          isClassOwnerExisting(classId);
+      }
+
+      // 5 Teams subcollection (team-1 .. team-5)
+      match /teams/{teamId} {
+        allow get: if isTeacher() && isValidId(classId) && isValidTeamId(teamId) &&
+          existing().ownerUid == request.auth.uid &&
+          isClassOwnerExisting(classId);
+        allow list: if isTeacher() && isValidId(classId) &&
+          existing().ownerUid == request.auth.uid &&
+          isClassOwnerExisting(classId);
+        allow create: if isTeacher() && isValidId(classId) && isValidTeamId(teamId) &&
+          isValidClassTeam(incoming(), classId, teamId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isClassOwnerAfter(classId);
+        allow update: if isTeacher() && isValidId(classId) && isValidTeamId(teamId) &&
+          existing().ownerUid == request.auth.uid &&
+          isValidClassTeam(incoming(), classId, teamId) &&
+          incoming().id == existing().id &&
+          incoming().classId == existing().classId &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().teamNumber == existing().teamNumber &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          isClassOwnerExisting(classId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'members', 'creature', 'plano', 'titulo', 'texto', 'ajuda', 'rever', 'revisao', 'luz', 'aprendemos', 'teacherNote', 'lastActivityAt', 'updatedAt']);
+        allow delete: if isTeacher() && isValidId(classId) && isValidTeamId(teamId) &&
+          existing().ownerUid == request.auth.uid &&
+          isClassOwnerExisting(classId);
+
+        // Tasks subcollection for each team
+        match /tasks/{taskId} {
+          allow get: if isTeacher() && isValidId(classId) && isValidTeamId(teamId) && isValidId(taskId) &&
+            existing().ownerUid == request.auth.uid &&
+            isClassOwnerExisting(classId);
+          allow list: if isTeacher() && isValidId(classId) && isValidTeamId(teamId) &&
+            existing().ownerUid == request.auth.uid &&
+            isClassOwnerExisting(classId);
+          allow create: if isTeacher() && isValidId(classId) && isValidTeamId(teamId) && isValidId(taskId) &&
+            isValidClassTeamTask(incoming(), classId, teamId, taskId) &&
+            incoming().createdAt == request.time &&
+            incoming().updatedAt == request.time &&
+            isClassOwnerAfter(classId) &&
+            existsAfter(/databases/$(database)/documents/classes/$(classId)/teams/$(teamId));
+          allow update: if isTeacher() && isValidId(classId) && isValidTeamId(teamId) && isValidId(taskId) &&
+            existing().ownerUid == request.auth.uid &&
+            isValidClassTeamTask(incoming(), classId, teamId, taskId) &&
+            incoming().id == existing().id &&
+            incoming().classId == existing().classId &&
+            incoming().teamId == existing().teamId &&
+            incoming().ownerUid == existing().ownerUid &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().updatedAt == request.time &&
+            isClassOwnerExisting(classId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'phase', 'status', 'assignee', 'priority', 'updatedAt']);
+          allow delete: if isTeacher() && isValidId(classId) && isValidTeamId(teamId) && isValidId(taskId) &&
+            existing().ownerUid == request.auth.uid &&
+            isClassOwnerExisting(classId);
+        }
+      }
+
+      // Reports subcollection
+      match /reports/{reportId} {
+        allow get: if isTeacher() && isValidId(classId) && isValidId(reportId) &&
+          existing().ownerUid == request.auth.uid &&
+          isClassOwnerExisting(classId);
+        allow list: if isTeacher() && isValidId(classId) &&
+          existing().ownerUid == request.auth.uid &&
+          isClassOwnerExisting(classId);
+        allow create: if isTeacher() && isValidId(classId) && isValidId(reportId) &&
+          isValidClassReport(incoming(), classId, reportId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isClassOwnerAfter(classId);
+        allow update: if isTeacher() && isValidId(classId) && isValidId(reportId) &&
+          existing().ownerUid == request.auth.uid &&
+          isValidClassReport(incoming(), classId, reportId) &&
+          incoming().id == existing().id &&
+          incoming().classId == existing().classId &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          isClassOwnerExisting(classId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['generatedAt', 'classOverview', 'classPriorityAction', 'collaborationHighlight', 'teams', 'updatedAt']);
+        allow delete: if isTeacher() && isValidId(classId) && isValidId(reportId) &&
+          existing().ownerUid == request.auth.uid &&
+          isClassOwnerExisting(classId);
+      }
+    }
+  }
+}

@@ -1,7 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Sun, Moon } from 'lucide-react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
 import type {
+  ClassStudent,
   ClassroomAIReport,
+  ExcelStudentDraft,
+  SchoolClass,
   TaskStatus,
   TeamGroup,
   TeamTask,
@@ -9,6 +13,28 @@ import type {
 } from './types.ts';
 import { createBlankTeam, createInitialSeedState } from './data/seedState.ts';
 import { getCompletedStepsCount, getTaskStats } from './utils/teamHelpers.ts';
+import {
+  auth,
+  isAuthorizedTeacherUser,
+  signInTeacherWithGoogle,
+  signOutTeacher,
+} from './firebase.ts';
+import {
+  createSchoolClass,
+  createTaskInClass,
+  deleteStudentAndSyncTeams,
+  deleteTaskInClass,
+  ensureTeacherProfile,
+  fetchTeacherClasses,
+  importStudentsFromExcelBatch,
+  loadClassBundle,
+  resetTeamInClass,
+  saveClassTeam,
+  saveReportInClass,
+  saveSingleStudentAndSyncTeams,
+  updateTaskInClass,
+  updateTeacherActiveClass,
+} from './services/firestoreClassroom.ts';
 import { WorkshopView } from './components/WorkshopView.tsx';
 import { TaskBoardView } from './components/TaskBoardView.tsx';
 import { ClassBookView } from './components/ClassBookView.tsx';
@@ -42,9 +68,30 @@ export default function App() {
   const [backendAvailable, setBackendAvailable] = useState<boolean>(false);
   const [darkMode, setDarkMode] = useState<boolean>(false);
 
+  // Firebase Teacher Auth & Firestore state
+  const [authReady, setAuthReady] = useState<boolean>(false);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [classes, setClasses] = useState<SchoolClass[]>([]);
+  const [activeClassId, setActiveClassId] = useState<string>('');
+  const [students, setStudents] = useState<ClassStudent[]>([]);
+  const [syncingFirebase, setSyncingFirebase] = useState<boolean>(false);
+
+  const isAuthorizedTeacher = isAuthorizedTeacherUser(firebaseUser);
+
   const saveTimersRef = useRef<Record<number, ReturnType<typeof setTimeout>>>({});
   const dirtyTeamsRef = useRef<Record<number, number>>({});
   const backendAvailableRef = useRef<boolean>(false);
+  const activeClassIdRef = useRef<string>('');
+  const authorizedTeacherUidRef = useRef<string>('');
+
+  useEffect(() => {
+    activeClassIdRef.current = activeClassId;
+  }, [activeClassId]);
+
+  useEffect(() => {
+    authorizedTeacherUidRef.current =
+      isAuthorizedTeacher && firebaseUser ? firebaseUser.uid : '';
+  }, [isAuthorizedTeacher, firebaseUser]);
 
   // Theme sync with <html> class
   useEffect(() => {
@@ -53,15 +100,65 @@ export default function App() {
     else root.classList.remove('dark');
   }, [darkMode]);
 
-  // Persist to localStorage in static/offline mode (e.g., GitHub Pages)
+  // Firebase Auth listener + initial Firestore class/team load (gated on authReady + verified teacher)
   useEffect(() => {
-    if (loading || backendAvailable) return;
+    let active = true;
+    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      if (!active) return;
+      setFirebaseUser(user);
+      setAuthReady(true);
+
+      if (!user || !isAuthorizedTeacherUser(user)) {
+        setClasses([]);
+        setActiveClassId('');
+        setStudents([]);
+        return;
+      }
+
+      setSyncingFirebase(true);
+      try {
+        const [profile, teacherClasses] = await Promise.all([
+          ensureTeacherProfile(user),
+          fetchTeacherClasses(user.uid),
+        ]);
+        if (!active) return;
+        setClasses(teacherClasses);
+
+        const targetClassId =
+          teacherClasses.find((c) => c.id === profile.activeClassId)?.id ||
+          teacherClasses[0]?.id ||
+          '';
+        setActiveClassId(targetClassId);
+
+        if (targetClassId) {
+          const bundle = await loadClassBundle(targetClassId, user.uid);
+          if (!active) return;
+          setStudents(bundle.students);
+          setWorkshopState({
+            teams: bundle.teams,
+            lastReport: bundle.lastReport,
+          });
+        }
+      } finally {
+        if (active) setSyncingFirebase(false);
+      }
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
+
+  // Persist to localStorage in static/offline mode (when neither Express backend nor Firestore class is active)
+  useEffect(() => {
+    if (loading || backendAvailable || (isAuthorizedTeacher && activeClassId)) return;
     try {
       window.localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(workshopState));
     } catch {
       // ignore quota/private-mode errors
     }
-  }, [workshopState, loading, backendAvailable]);
+  }, [workshopState, loading, backendAvailable, isAuthorizedTeacher, activeClassId]);
 
   // Initial state load + WebSocket real-time synchronization (when backend is available)
   useEffect(() => {
@@ -76,6 +173,7 @@ export default function App() {
       ws = new WebSocket(url);
 
       ws.onmessage = (event) => {
+        if (authorizedTeacherUidRef.current && activeClassIdRef.current) return;
         try {
           const msg = JSON.parse(event.data as string) as { type: string; payload: WorkshopState };
           if (msg.type === 'state:sync' && msg.payload) {
@@ -122,7 +220,9 @@ export default function App() {
           if (active && data && Array.isArray(data.teams)) {
             backendAvailableRef.current = true;
             setBackendAvailable(true);
-            setWorkshopState(data);
+            if (!authorizedTeacherUidRef.current || !activeClassIdRef.current) {
+              setWorkshopState(data);
+            }
             connectWs();
             return;
           }
@@ -146,12 +246,21 @@ export default function App() {
   }, []);
 
   const persistTeamPatch = useCallback((teamId: number, updatedTeam: TeamGroup) => {
-    if (!backendAvailableRef.current) return;
     dirtyTeamsRef.current[teamId] = Date.now();
     if (saveTimersRef.current[teamId]) {
       clearTimeout(saveTimersRef.current[teamId]);
     }
+
+    const fbClassId = activeClassIdRef.current;
+    const fbUid = authorizedTeacherUidRef.current;
+    const debounceMs = fbUid && fbClassId ? 1000 : 300;
+
     saveTimersRef.current[teamId] = setTimeout(async () => {
+      if (fbUid && fbClassId) {
+        await saveClassTeam(fbClassId, updatedTeam);
+        return;
+      }
+      if (!backendAvailableRef.current) return;
       try {
         await fetch(`/api/teams/${teamId}`, {
           method: 'PUT',
@@ -161,7 +270,7 @@ export default function App() {
       } catch {
         // retry naturally on next edit
       }
-    }, 300);
+    }, debounceMs);
   }, []);
 
   const handleUpdateTeam = useCallback(
@@ -184,6 +293,24 @@ export default function App() {
   );
 
   const handleCreateTask = async (teamId: number, task: Omit<TeamTask, 'id' | 'updatedAt'>) => {
+    if (authorizedTeacherUidRef.current && activeClassIdRef.current) {
+      const created = await createTaskInClass(
+        activeClassIdRef.current,
+        authorizedTeacherUidRef.current,
+        teamId,
+        task
+      );
+      setWorkshopState((prev) => ({
+        ...prev,
+        teams: prev.teams.map((t) =>
+          t.id === teamId
+            ? { ...t, tasks: [...t.tasks, created], lastActivityAt: created.updatedAt }
+            : t
+        ),
+      }));
+      return;
+    }
+
     if (!backendAvailableRef.current) {
       const created: TeamTask = {
         ...task,
@@ -220,20 +347,33 @@ export default function App() {
   };
 
   const handleUpdateTask = async (teamId: number, taskId: string, patch: Partial<TeamTask>) => {
-    // Optimistic update
+    let updatedTaskForFirestore: TeamTask | null = null;
     setWorkshopState((prev) => ({
       ...prev,
       teams: prev.teams.map((t) =>
         t.id === teamId
           ? {
               ...t,
-              tasks: t.tasks.map((task) =>
-                task.id === taskId ? { ...task, ...patch, updatedAt: new Date().toISOString() } : task
-              ),
+              tasks: t.tasks.map((task) => {
+                if (task.id !== taskId) return task;
+                const merged = { ...task, ...patch, updatedAt: new Date().toISOString() };
+                updatedTaskForFirestore = merged;
+                return merged;
+              }),
             }
           : t
       ),
     }));
+
+    if (authorizedTeacherUidRef.current && activeClassIdRef.current && updatedTaskForFirestore) {
+      await updateTaskInClass(
+        activeClassIdRef.current,
+        teamId,
+        taskId,
+        updatedTaskForFirestore
+      );
+      return;
+    }
 
     if (backendAvailableRef.current) {
       await fetch(`/api/teams/${teamId}/tasks/${taskId}`, {
@@ -251,12 +391,35 @@ export default function App() {
         t.id === teamId ? { ...t, tasks: t.tasks.filter((task) => task.id !== taskId) } : t
       ),
     }));
+
+    if (authorizedTeacherUidRef.current && activeClassIdRef.current) {
+      await deleteTaskInClass(activeClassIdRef.current, teamId, taskId);
+      return;
+    }
+
     if (backendAvailableRef.current) {
       await fetch(`/api/teams/${teamId}/tasks/${taskId}`, { method: 'DELETE' });
     }
   };
 
   const handleResetTeam = async (teamId: number) => {
+    if (authorizedTeacherUidRef.current && activeClassIdRef.current) {
+      const currentTeam = workshopState.teams.find((t) => t.id === teamId);
+      const assignedStudents = students.filter((s) => s.teamNumber === teamId);
+      const fresh = await resetTeamInClass(
+        activeClassIdRef.current,
+        authorizedTeacherUidRef.current,
+        teamId,
+        currentTeam?.tasks ?? [],
+        assignedStudents
+      );
+      setWorkshopState((prev) => ({
+        ...prev,
+        teams: prev.teams.map((t) => (t.id === teamId ? fresh : t)),
+      }));
+      return;
+    }
+
     if (!backendAvailableRef.current) {
       const fresh = createBlankTeam(teamId);
       setWorkshopState((prev) => ({
@@ -282,6 +445,145 @@ export default function App() {
 
   const handleReportGenerated = (report: ClassroomAIReport) => {
     setWorkshopState((prev) => ({ ...prev, lastReport: report }));
+    if (authorizedTeacherUidRef.current && activeClassIdRef.current) {
+      void saveReportInClass(
+        activeClassIdRef.current,
+        authorizedTeacherUidRef.current,
+        report
+      );
+    }
+  };
+
+  // Firebase Teacher Auth & Class Management Handlers
+  const handleSignInTeacher = async () => {
+    await signInTeacherWithGoogle();
+  };
+
+  const handleSignOutTeacher = async () => {
+    await signOutTeacher();
+  };
+
+  const handleSelectClass = async (classId: string) => {
+    if (!firebaseUser || !isAuthorizedTeacher) return;
+    setSyncingFirebase(true);
+    try {
+      setActiveClassId(classId);
+      await updateTeacherActiveClass(firebaseUser.uid, classId);
+      const bundle = await loadClassBundle(classId, firebaseUser.uid);
+      setStudents(bundle.students);
+      setWorkshopState({
+        teams: bundle.teams,
+        lastReport: bundle.lastReport,
+      });
+    } finally {
+      setSyncingFirebase(false);
+    }
+  };
+
+  const handleCreateClass = async (params: {
+    name: string;
+    schoolYear: string;
+    schoolName: string;
+    notes: string;
+    copyCurrentTeams: boolean;
+  }) => {
+    if (!firebaseUser || !isAuthorizedTeacher) return;
+    setSyncingFirebase(true);
+    try {
+      const created = await createSchoolClass({
+        uid: firebaseUser.uid,
+        email: firebaseUser.email || '',
+        name: params.name,
+        schoolYear: params.schoolYear,
+        schoolName: params.schoolName,
+        notes: params.notes,
+        initialTeams: params.copyCurrentTeams ? workshopState.teams : undefined,
+      });
+      setClasses((prev) => [...prev, created]);
+      setActiveClassId(created.id);
+      const bundle = await loadClassBundle(created.id, firebaseUser.uid);
+      setStudents(bundle.students);
+      setWorkshopState({
+        teams: bundle.teams,
+        lastReport: bundle.lastReport,
+      });
+    } finally {
+      setSyncingFirebase(false);
+    }
+  };
+
+  const handleImportExcelStudents = async (
+    drafts: ExcelStudentDraft[],
+    replaceExisting: boolean
+  ) => {
+    if (!firebaseUser || !isAuthorizedTeacher || !activeClassId) return;
+    setSyncingFirebase(true);
+    try {
+      const result = await importStudentsFromExcelBatch({
+        classId: activeClassId,
+        uid: firebaseUser.uid,
+        drafts,
+        existingStudents: students,
+        replaceExisting,
+        teams: workshopState.teams,
+      });
+      setStudents(result.students);
+      setWorkshopState((prev) => ({ ...prev, teams: result.updatedTeams }));
+      setClasses((prev) =>
+        prev.map((c) =>
+          c.id === activeClassId ? { ...c, studentCount: result.students.length } : c
+        )
+      );
+    } finally {
+      setSyncingFirebase(false);
+    }
+  };
+
+  const handleSaveStudent = async (
+    student: Omit<ClassStudent, 'id' | 'classId' | 'ownerUid'> & { id?: string }
+  ) => {
+    if (!firebaseUser || !isAuthorizedTeacher || !activeClassId) return;
+    setSyncingFirebase(true);
+    try {
+      const result = await saveSingleStudentAndSyncTeams({
+        classId: activeClassId,
+        uid: firebaseUser.uid,
+        student,
+        existingStudents: students,
+        teams: workshopState.teams,
+      });
+      setStudents(result.students);
+      setWorkshopState((prev) => ({ ...prev, teams: result.updatedTeams }));
+      setClasses((prev) =>
+        prev.map((c) =>
+          c.id === activeClassId ? { ...c, studentCount: result.students.length } : c
+        )
+      );
+    } finally {
+      setSyncingFirebase(false);
+    }
+  };
+
+  const handleDeleteStudent = async (studentId: string) => {
+    if (!firebaseUser || !isAuthorizedTeacher || !activeClassId) return;
+    setSyncingFirebase(true);
+    try {
+      const result = await deleteStudentAndSyncTeams({
+        classId: activeClassId,
+        studentId,
+        existingStudents: students,
+        teams: workshopState.teams,
+      });
+      setStudents(result.students);
+      setWorkshopState((prev) => ({ ...prev, teams: result.updatedTeams }));
+      setClasses((prev) =>
+        prev.map((c) =>
+          c.id === activeClassId ? { ...c, studentCount: result.students.length } : c
+        )
+      );
+    } finally {
+      setSyncingFirebase(false);
+    }
   };
 
   const activeTeam =
@@ -423,8 +725,25 @@ export default function App() {
                 teams={workshopState.teams}
                 lastReport={workshopState.lastReport}
                 backendAvailable={backendAvailable}
+                authReady={authReady}
+                firebaseUser={firebaseUser}
+                isAuthorizedTeacher={isAuthorizedTeacher}
+                classes={classes}
+                activeClassId={activeClassId}
+                students={students}
+                syncingFirebase={syncingFirebase}
+                onSignInTeacher={handleSignInTeacher}
+                onSignOutTeacher={handleSignOutTeacher}
+                onSelectClass={handleSelectClass}
+                onCreateClass={handleCreateClass}
+                onImportExcelStudents={handleImportExcelStudents}
+                onSaveStudent={handleSaveStudent}
+                onDeleteStudent={handleDeleteStudent}
                 onReportGenerated={handleReportGenerated}
                 onCreateTaskForTeam={handleCreateTask}
+                onUpdateTaskStatusForTeam={(teamId, taskId, status) =>
+                  handleUpdateTask(teamId, taskId, { status })
+                }
                 onSendTeacherNote={handleSendTeacherNote}
                 onOpenTeamWorkshop={(teamId) => {
                   setActiveTeamId(teamId);

@@ -1,0 +1,364 @@
+{
+  "entities": {
+    "TeacherProfile": {
+      "title": "TeacherProfile",
+      "description": "Perfil do único professor registado autorizado a gerir turmas, alunos e equipas.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "activeClassId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "activeClassId", "createdAt", "updatedAt"]
+    },
+    "SchoolClass": {
+      "title": "SchoolClass",
+      "description": "Turma registada pelo professor com exatamente 5 equipas.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerEmail": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "schoolYear": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "schoolName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "teamCount": {
+          "type": "number"
+        },
+        "studentCount": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerUid", "ownerEmail", "name", "schoolYear", "schoolName", "notes", "teamCount", "studentCount", "createdAt", "updatedAt"]
+    },
+    "ClassStudent": {
+      "title": "ClassStudent",
+      "description": "Aluno de uma turma importado via Excel ou registado manualmente pelo professor.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "classId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "studentNumber": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "teamNumber": {
+          "type": "number"
+        },
+        "role": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "importSource": {
+          "type": "string",
+          "enum": ["manual", "excel"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "classId", "ownerUid", "name", "studentNumber", "teamNumber", "role", "notes", "importSource", "createdAt", "updatedAt"]
+    },
+    "ClassTeam": {
+      "title": "ClassTeam",
+      "description": "Uma das 5 equipas da turma, contendo todos os dados da criatura, plano, história, revisão, semáforo e notas.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^team-[1-5]$"
+        },
+        "classId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "teamNumber": {
+          "type": "number"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "members": {
+          "type": "array"
+        },
+        "creature": {
+          "type": "object"
+        },
+        "plano": {
+          "type": "object"
+        },
+        "titulo": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "texto": {
+          "type": "string",
+          "maxLength": 6000
+        },
+        "ajuda": {
+          "type": "object"
+        },
+        "rever": {
+          "type": "array"
+        },
+        "revisao": {
+          "type": "object"
+        },
+        "luz": {
+          "type": "object"
+        },
+        "aprendemos": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "teacherNote": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "lastActivityAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "classId", "ownerUid", "teamNumber", "name", "members", "creature", "plano", "titulo", "texto", "ajuda", "rever", "revisao", "luz", "aprendemos", "teacherNote", "lastActivityAt", "createdAt", "updatedAt"]
+    },
+    "ClassTeamTask": {
+      "title": "ClassTeamTask",
+      "description": "Tarefa pertencente a uma das 5 equipas da turma.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "classId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "teamId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^team-[1-5]$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "phase": {
+          "type": "string",
+          "enum": ["criatura", "plano", "historia", "revisao", "entrega"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["todo", "doing", "done"]
+        },
+        "assignee": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "priority": {
+          "type": "string",
+          "enum": ["alta", "media", "baixa"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "classId", "teamId", "ownerUid", "title", "description", "phase", "status", "assignee", "priority", "createdAt", "updatedAt"]
+    },
+    "ClassReport": {
+      "title": "ClassReport",
+      "description": "Relatório pedagógico de análise da turma.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "classId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "generatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "classOverview": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "classPriorityAction": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "collaborationHighlight": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "teams": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "classId", "ownerUid", "generatedAt", "classOverview", "classPriorityAction", "collaborationHighlight", "teams", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/teachers/{teacherId}": {
+      "schema": { "$ref": "#/entities/TeacherProfile" },
+      "description": "Perfil privado do professor autenticado."
+    },
+    "/classes/{classId}": {
+      "schema": { "$ref": "#/entities/SchoolClass" },
+      "description": "Turmas registadas pelo professor."
+    },
+    "/classes/{classId}/students/{studentId}": {
+      "schema": { "$ref": "#/entities/ClassStudent" },
+      "description": "Alunos registados na turma (importados de Excel ou criados manualmente)."
+    },
+    "/classes/{classId}/teams/{teamId}": {
+      "schema": { "$ref": "#/entities/ClassTeam" },
+      "description": "As 5 equipas de cada turma (team-1 a team-5) com todos os dados pedagógicos."
+    },
+    "/classes/{classId}/teams/{teamId}/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/ClassTeamTask" },
+      "description": "Tarefas atribuídas a cada uma das 5 equipas."
+    },
+    "/classes/{classId}/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/ClassReport" },
+      "description": "Relatórios pedagógicos guardados para a turma."
+    }
+  }
+}
