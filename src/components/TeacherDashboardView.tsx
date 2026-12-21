@@ -8,6 +8,7 @@ import {
   PlusCircle,
   Send,
   ArrowUpRight,
+  LogOut,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import type {
@@ -31,6 +32,7 @@ import {
   PRIORITY_LABELS,
   STATUS_LABELS,
 } from '../utils/teamHelpers.ts';
+import { generateLocalRobotSuggestion } from '../utils/robotSuggestions.ts';
 import { CreatureSvg } from './CreatureSvg.tsx';
 import { TeacherClassManager } from './TeacherClassManager.tsx';
 
@@ -38,6 +40,9 @@ interface TeacherDashboardViewProps {
   teams: TeamGroup[];
   lastReport: ClassroomAIReport | null;
   backendAvailable?: boolean;
+  teacherToken: string | null;
+  teacherUsername: string | null;
+  onTeacherLogout: () => Promise<void>;
   authReady: boolean;
   firebaseUser: User | null;
   isAuthorizedTeacher: boolean;
@@ -67,6 +72,7 @@ interface TeacherDashboardViewProps {
   onCreateTaskForTeam: (teamId: number, task: Omit<TeamTask, 'id' | 'updatedAt'>) => Promise<void>;
   onUpdateTaskStatusForTeam: (teamId: number, taskId: string, status: TaskStatus) => Promise<void>;
   onSendTeacherNote: (teamId: number, note: string) => Promise<void>;
+  onUpdateTeam: (teamId: number, patch: Partial<TeamGroup>) => void;
   onOpenTeamWorkshop: (teamId: number) => void;
 }
 
@@ -109,6 +115,9 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
   teams,
   lastReport,
   backendAvailable = true,
+  teacherToken,
+  teacherUsername,
+  onTeacherLogout,
   authReady,
   firebaseUser,
   isAuthorizedTeacher,
@@ -127,6 +136,7 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
   onCreateTaskForTeam,
   onUpdateTaskStatusForTeam,
   onSendTeacherNote,
+  onUpdateTeam,
   onOpenTeamWorkshop,
 }) => {
   const [selectedTeamId, setSelectedTeamId] = useState<number>(teams[0]?.id ?? 1);
@@ -144,12 +154,42 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
 
   
 
+  const buildAuthHeaders = (includeJson = false): Record<string, string> => {
+    const headers: Record<string, string> = {};
+    if (includeJson) headers['Content-Type'] = 'application/json';
+    if (teacherToken) headers.Authorization = `Bearer ${teacherToken}`;
+    return headers;
+  };
+
 const handleReviewHelp = async (
   teamId: number,
   decision: 'approve' | 'reject'
 ) => {
   if (!backendAvailable) {
-    setErrorMsg('A autorização de IA requer o servidor ativo com GEMINI_API_KEY.');
+    const targetTeam = teams.find((t) => t.id === teamId);
+    if (!targetTeam) return;
+    if (decision === 'reject') {
+      onUpdateTeam(teamId, {
+        ajuda: {
+          ...targetTeam.ajuda,
+          status: 'rejected',
+          reviewedAt: new Date().toISOString(),
+        },
+      });
+      return;
+    }
+    const helpType = targetTeam.ajuda.helpType || 'palavra';
+    const local = generateLocalRobotSuggestion(targetTeam, helpType);
+    onUpdateTeam(teamId, {
+      ajuda: {
+        ...targetTeam.ajuda,
+        status: 'answered',
+        pedido: local.suggestion,
+        suggestion: local.suggestion,
+        whyItHelps: local.whyItHelps,
+        reviewedAt: new Date().toISOString(),
+      },
+    });
     return;
   }
 
@@ -159,7 +199,7 @@ const handleReviewHelp = async (
   try {
     const res = await fetch('/api/ai/robot-helper/review', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: buildAuthHeaders(true),
       body: JSON.stringify({
         teamId,
         decision,
@@ -213,7 +253,10 @@ const handleReviewHelp = async (
     setAnalyzingAll(true);
     setErrorMsg('');
     try {
-      const res = await fetch('/api/ai/analyze-classroom', { method: 'POST' });
+      const res = await fetch('/api/ai/analyze-classroom', {
+        method: 'POST',
+        headers: buildAuthHeaders(),
+      });
       const contentType = res.headers.get('content-type') || '';
       if (!contentType.includes('application/json')) {
         throw new Error('Servidor de IA indisponível neste alojamento estático.');
@@ -241,7 +284,10 @@ const handleReviewHelp = async (
     setAnalyzingTeamId(teamId);
     setErrorMsg('');
     try {
-      const res = await fetch(`/api/ai/analyze-team/${teamId}`, { method: 'POST' });
+      const res = await fetch(`/api/ai/analyze-team/${teamId}`, {
+        method: 'POST',
+        headers: buildAuthHeaders(),
+      });
       const contentType = res.headers.get('content-type') || '';
       if (!contentType.includes('application/json')) {
         throw new Error('Servidor de IA indisponível neste alojamento estático.');
@@ -271,14 +317,14 @@ const handleReviewHelp = async (
     }
   };
 
-  // Automatically trigger AI analysis on first visit if backend is active and no report exists yet
+  // Automatically trigger AI analysis on first authenticated visit if backend is active and no report exists yet
   useEffect(() => {
-    if (backendAvailable && !lastReport && !autoTriggeredRef.current) {
+    if (backendAvailable && teacherToken && !lastReport && !autoTriggeredRef.current) {
       autoTriggeredRef.current = true;
       void runClassroomAnalysis();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [backendAvailable]);
+  }, [backendAvailable, teacherToken]);
 
   // Aggregate KPIs
   const totalTasks = teams.reduce((acc, t) => acc + t.tasks.length, 0);
@@ -335,7 +381,7 @@ const handleReviewHelp = async (
           </p>
         </div>
 
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex flex-wrap items-center gap-3 shrink-0">
           {lastReport && (
             <span className="text-xs font-mono-tabular text-slate-500 dark:text-slate-400">
               Última análise: {formatTimeShort(lastReport.generatedAt)}
@@ -350,6 +396,16 @@ const handleReviewHelp = async (
             <RefreshCw className={`w-4 h-4 ${analyzingAll ? 'animate-spin' : ''}`} />
             {analyzingAll ? 'A analisar turma…' : 'Analisar turma com IA'}
           </button>
+          {(teacherToken || teacherUsername) && (
+            <button
+              type="button"
+              onClick={() => void onTeacherLogout()}
+              className="inline-flex items-center gap-2 min-h-[44px] px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold whitespace-nowrap shrink-0"
+            >
+              <LogOut className="w-4 h-4" />
+              Terminar sessão{teacherUsername ? ` (${teacherUsername})` : ''}
+            </button>
+          )}
         </div>
       </div>
 
@@ -408,24 +464,32 @@ const handleReviewHelp = async (
               <Sparkles className="w-4 h-4 text-amber-600 dark:text-amber-400" />
               Pedidos de ajuda ao robô a aguardar autorização ({pendingHelpTeams.length})
             </h3>
-            <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-              <label
-                htmlFor="teacher-pin"
-                className="text-sm font-medium text-slate-700 dark:text-slate-300"
-              >
-                PIN da professora:
-              </label>
-              <input
-                id="teacher-pin"
-                type="password"
-                inputMode="numeric"
-                maxLength={6}
-                value={teacherPin}
-                onChange={(e) => setTeacherPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                placeholder="6 algarismos"
-                className="w-full sm:w-44 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
-              />
-            </div>
+            {teacherToken || (!backendAvailable && isAuthorizedTeacher) ? (
+              <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                {backendAvailable
+                  ? 'Autorizado pela sessão do professor'
+                  : 'Modo estático: gera sugestão do banco criativo offline'}
+              </span>
+            ) : (
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                <label
+                  htmlFor="teacher-pin"
+                  className="text-sm font-medium text-slate-700 dark:text-slate-300"
+                >
+                  PIN da professora:
+                </label>
+                <input
+                  id="teacher-pin"
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={teacherPin}
+                  onChange={(e) => setTeacherPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="6 algarismos"
+                  className="w-full sm:w-44 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                />
+              </div>
+            )}
           </div>
           <div className="divide-y divide-slate-100 dark:divide-slate-800">
             {pendingHelpTeams.map((t) => {
@@ -436,6 +500,10 @@ const handleReviewHelp = async (
                     ? 'Ideia para o final'
                     : 'Pedir 1 palavra';
               const busy = reviewingTeamId === t.id;
+              const canReview =
+                Boolean(teacherToken) ||
+                (!backendAvailable && isAuthorizedTeacher) ||
+                teacherPin.length === 6;
               return (
                 <div
                   key={t.id}
@@ -452,7 +520,7 @@ const handleReviewHelp = async (
                   <div className="flex items-center gap-2 shrink-0">
                     <button
                       type="button"
-                      disabled={busy || teacherPin.length !== 6}
+                      disabled={busy || !canReview}
                       onClick={() => handleReviewHelp(t.id, 'approve')}
                       className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold disabled:opacity-50 whitespace-nowrap"
                     >
@@ -460,7 +528,7 @@ const handleReviewHelp = async (
                     </button>
                     <button
                       type="button"
-                      disabled={busy || teacherPin.length !== 6}
+                      disabled={busy || !canReview}
                       onClick={() => handleReviewHelp(t.id, 'reject')}
                       className="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
                     >

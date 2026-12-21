@@ -25,9 +25,33 @@ export function isAuthorizedTeacherUser(user: User | null): boolean {
   return user.email.toLowerCase() === TEACHER_EMAIL.toLowerCase();
 }
 
-export async function signInTeacherWithGoogle(): Promise<User> {
-  const result = await signInWithPopup(auth, googleProvider);
-  return result.user;
+export async function signInTeacherWithGoogle(): Promise<User | null> {
+  try {
+    const result = await signInWithPopup(auth, googleProvider);
+    return result.user;
+  } catch (err) {
+    const code =
+      err && typeof err === 'object' && 'code' in err && typeof err.code === 'string'
+        ? err.code
+        : '';
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      return null;
+    }
+    if (code === 'auth/popup-blocked') {
+      throw new Error(
+        'A janela de início de sessão foi bloqueada pelo navegador. Permita pop-ups para este site e tente novamente.'
+      );
+    }
+    if (code === 'auth/unauthorized-domain') {
+      throw new Error(
+        'Este domínio ainda não está autorizado para iniciar sessão com Google na Firebase.'
+      );
+    }
+    if (code === 'auth/network-request-failed') {
+      throw new Error('Sem ligação à rede. Verifique a internet e tente novamente.');
+    }
+    throw new Error('Não foi possível concluir o início de sessão com Google. Tente novamente.');
+  }
 }
 
 export async function signOutTeacher(): Promise<void> {

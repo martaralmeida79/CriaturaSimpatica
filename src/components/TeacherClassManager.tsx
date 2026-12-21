@@ -98,6 +98,8 @@ export const TeacherClassManager: React.FC<TeacherClassManagerProps> = ({
   const [manualName, setManualName] = useState('');
   const [manualNumber, setManualNumber] = useState('');
   const [manualTeam, setManualTeam] = useState<StudentTeamNumber>(1);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState('');
   const [manualRole, setManualRole] = useState('Escritor');
 
   const [teamFilter, setTeamFilter] = useState<'all' | StudentTeamNumber>('all');
@@ -204,25 +206,50 @@ export const TeacherClassManager: React.FC<TeacherClassManagerProps> = ({
   }
 
   if (!user) {
+    const handleGoogleLogin = async () => {
+      if (authBusy) return;
+      setAuthBusy(true);
+      setAuthError('');
+      try {
+        await onSignIn();
+      } catch (err) {
+        setAuthError(
+          err instanceof Error
+            ? err.message
+            : 'Não foi possível iniciar sessão com Google.'
+        );
+      } finally {
+        setAuthBusy(false);
+      }
+    };
+
     return (
-      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div className="space-y-1">
-          <div className="flex items-center gap-2 text-slate-900 dark:text-slate-100 font-semibold text-base">
-            <Database className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-            Base de Dados Firebase · Turmas, Alunos em Excel e 5 Equipas
+      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-3">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2 text-slate-900 dark:text-slate-100 font-semibold text-base">
+              <Database className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+              Base de Dados Firebase · Turmas, Alunos em Excel e 5 Equipas
+            </div>
+            <p className="text-sm text-slate-600 dark:text-slate-400">
+              O professor é o único utilizador registado ({TEACHER_EMAIL}). Entre com a sua conta Google para registar turmas, carregar listas de alunos em Excel e aceder a todos os dados das 5 equipas.
+            </p>
           </div>
-          <p className="text-sm text-slate-600 dark:text-slate-400">
-            O professor é o único utilizador registado ({TEACHER_EMAIL}). Entre com a sua conta Google para registar turmas, carregar listas de alunos em Excel e aceder a todos os dados das 5 equipas.
-          </p>
+          <button
+            type="button"
+            disabled={authBusy}
+            onClick={() => void handleGoogleLogin()}
+            className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-sm font-semibold hover:opacity-90 disabled:opacity-60 whitespace-nowrap shrink-0"
+          >
+            <LogIn className="w-4 h-4" />
+            {authBusy ? 'A abrir Google…' : 'Entrar como Professor (Google)'}
+          </button>
         </div>
-        <button
-          type="button"
-          onClick={() => void onSignIn()}
-          className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-sm font-semibold hover:opacity-90 whitespace-nowrap shrink-0"
-        >
-          <LogIn className="w-4 h-4" />
-          Entrar como Professor (Google)
-        </button>
+        {authError && (
+          <p role="alert" className="text-xs font-medium text-red-600 dark:text-red-400">
+            {authError}
+          </p>
+        )}
       </section>
     );
   }

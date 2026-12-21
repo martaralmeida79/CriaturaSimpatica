@@ -10,6 +10,7 @@ import {
   UserPlus,
   LayoutGrid,
   List,
+  Lock,
 } from 'lucide-react';
 import type {
   TaskPhase,
@@ -29,6 +30,8 @@ import {
 
 interface TaskBoardViewProps {
   team: TeamGroup;
+  isTeacher: boolean;
+  onOpenTeacherLogin: () => void;
   onCreateTask: (task: Omit<TeamTask, 'id' | 'updatedAt'>) => void;
   onUpdateTask: (taskId: string, patch: Partial<TeamTask>) => void;
   onDeleteTask: (taskId: string) => void;
@@ -43,6 +46,8 @@ const COLUMNS: Array<{ status: TaskStatus; title: string }> = [
 
 export const TaskBoardView: React.FC<TaskBoardViewProps> = ({
   team,
+  isTeacher,
+  onOpenTeacherLogin,
   onCreateTask,
   onUpdateTask,
   onDeleteTask,
@@ -79,7 +84,7 @@ export const TaskBoardView: React.FC<TaskBoardViewProps> = ({
 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newTitle.trim()) return;
+    if (!isTeacher || !newTitle.trim()) return;
     onCreateTask({
       title: newTitle.trim(),
       description: newDesc.trim(),
@@ -139,19 +144,40 @@ export const TaskBoardView: React.FC<TaskBoardViewProps> = ({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setShowNewForm((prev) => !prev)}
-            className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold whitespace-nowrap shrink-0"
-          >
-            <Plus className="w-4 h-4" />
-            Nova tarefa
-          </button>
+          {isTeacher ? (
+            <button
+              type="button"
+              onClick={() => setShowNewForm((prev) => !prev)}
+              className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-4 h-4" />
+              Nova tarefa
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onOpenTeacherLogin}
+              className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              Criar tarefa (Professor)
+            </button>
+          )}
         </div>
       </div>
 
-      {/* New task form */}
-      {showNewForm && (
+      {/* Subtle notice when viewing as student */}
+      {!isTeacher && (
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3 flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+          <Lock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+          <span>
+            Apenas o professor pode criar, editar detalhes ou eliminar tarefas. As equipas podem atualizar o estado (Por Fazer, Em Curso, Concluído).
+          </span>
+        </div>
+      )}
+
+      {/* New task form (teacher only) */}
+      {isTeacher && showNewForm && (
         <form
           onSubmit={handleCreate}
           className="bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-800 rounded-2xl p-6 space-y-4"
@@ -375,14 +401,16 @@ export const TaskBoardView: React.FC<TaskBoardViewProps> = ({
                           <h4 className="text-sm font-semibold text-slate-900 dark:text-slate-100 leading-snug">
                             {task.title}
                           </h4>
-                          <button
-                            type="button"
-                            onClick={() => onDeleteTask(task.id)}
-                            aria-label={`Remover tarefa ${task.title}`}
-                            className="text-slate-400 hover:text-red-600 dark:hover:text-red-400 p-1 rounded"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {isTeacher && (
+                            <button
+                              type="button"
+                              onClick={() => onDeleteTask(task.id)}
+                              aria-label={`Remover tarefa ${task.title}`}
+                              className="text-slate-400 hover:text-red-600 dark:hover:text-red-400 p-1 rounded"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
 
                         {task.description && (
@@ -397,19 +425,25 @@ export const TaskBoardView: React.FC<TaskBoardViewProps> = ({
                         </p>
 
                         <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
-                          <select
-                            aria-label={`Responsável por ${task.title}`}
-                            value={task.assignee}
-                            onChange={(e) => onUpdateTask(task.id, { assignee: e.target.value })}
-                            className="text-xs bg-transparent border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-slate-700 dark:text-slate-200 max-w-[140px] truncate"
-                          >
-                            <option value="Toda a equipa">Toda a equipa</option>
-                            {team.members.map((m) => (
-                              <option key={m.id} value={m.name}>
-                                {m.name}
-                              </option>
-                            ))}
-                          </select>
+                          {isTeacher ? (
+                            <select
+                              aria-label={`Responsável por ${task.title}`}
+                              value={task.assignee}
+                              onChange={(e) => onUpdateTask(task.id, { assignee: e.target.value })}
+                              className="text-xs bg-transparent border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-slate-700 dark:text-slate-200 max-w-[140px] truncate"
+                            >
+                              <option value="Toda a equipa">Toda a equipa</option>
+                              {team.members.map((m) => (
+                                <option key={m.id} value={m.name}>
+                                  {m.name}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <span className="text-xs text-slate-600 dark:text-slate-300 truncate max-w-[140px]">
+                              {task.assignee}
+                            </span>
+                          )}
 
                           {task.status === 'todo' && (
                             <button
@@ -457,7 +491,7 @@ export const TaskBoardView: React.FC<TaskBoardViewProps> = ({
                 <th className="py-3 px-4 font-semibold">Responsável</th>
                 <th className="py-3 px-4 font-semibold">Prioridade</th>
                 <th className="py-3 px-4 font-semibold">Estado</th>
-                <th className="py-3 px-4 font-semibold text-right">Ações</th>
+                {isTeacher && <th className="py-3 px-4 font-semibold text-right">Ações</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -491,16 +525,18 @@ export const TaskBoardView: React.FC<TaskBoardViewProps> = ({
                       ))}
                     </select>
                   </td>
-                  <td className="py-3 px-4 text-right">
-                    <button
-                      type="button"
-                      onClick={() => onDeleteTask(task.id)}
-                      aria-label={`Remover ${task.title}`}
-                      className="text-slate-400 hover:text-red-600 dark:hover:text-red-400 p-1"
-                    >
-                      <Trash2 className="w-4 h-4 inline" />
-                    </button>
-                  </td>
+                  {isTeacher && (
+                    <td className="py-3 px-4 text-right">
+                      <button
+                        type="button"
+                        onClick={() => onDeleteTask(task.id)}
+                        aria-label={`Remover ${task.title}`}
+                        className="text-slate-400 hover:text-red-600 dark:hover:text-red-400 p-1"
+                      >
+                        <Trash2 className="w-4 h-4 inline" />
+                      </button>
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>

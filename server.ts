@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import express from 'express';
 import http from 'http';
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -22,7 +23,153 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const DATA_DIR = path.resolve(__dirname, 'data');
 const STATE_FILE = path.join(DATA_DIR, 'workshop-state.json');
+const TEACHER_AUTH_FILE = path.join(DATA_DIR, 'teacher-auth.json');
 const PORT = Number(process.env.PORT) || 3000;
+
+interface StoredTeacherAuth {
+  username: string;
+  salt: string;
+  passwordHash: string;
+  createdAt: string;
+}
+
+interface TeacherSession {
+  username: string;
+  expiresAt: number;
+}
+
+const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+const teacherSessions = new Map<string, TeacherSession>();
+const teacherLoginAttempts = new Map<string, { count: number; blockedUntil: number }>();
+
+function hashPassword(password: string, saltHex?: string): { salt: string; hash: string } {
+  const salt = saltHex || crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return { salt, hash: derived };
+}
+
+function safeEqualText(a: string, b: string): boolean {
+  const aBuf = Buffer.from(a, 'utf-8');
+  const bBuf = Buffer.from(b, 'utf-8');
+  if (aBuf.length !== bBuf.length) {
+    // Compare against dummy buffer to avoid fast length leak timing
+    const dummy = Buffer.alloc(aBuf.length);
+    crypto.timingSafeEqual(aBuf, dummy);
+    return false;
+  }
+  return crypto.timingSafeEqual(aBuf, bBuf);
+}
+
+function safeEqualHex(aHex: string, bHex: string): boolean {
+  const aBuf = Buffer.from(aHex, 'hex');
+  const bBuf = Buffer.from(bHex, 'hex');
+  if (aBuf.length !== bBuf.length || aBuf.length === 0) return false;
+  return crypto.timingSafeEqual(aBuf, bBuf);
+}
+
+function loadStoredTeacherAuth(): StoredTeacherAuth | null {
+  try {
+    if (!fs.existsSync(TEACHER_AUTH_FILE)) return null;
+    const raw = fs.readFileSync(TEACHER_AUTH_FILE, 'utf-8');
+    const parsed = JSON.parse(raw) as Partial<StoredTeacherAuth>;
+    if (
+      parsed &&
+      typeof parsed.username === 'string' &&
+      typeof parsed.salt === 'string' &&
+      typeof parsed.passwordHash === 'string' &&
+      parsed.username.trim().length > 0 &&
+      parsed.salt.length > 0 &&
+      parsed.passwordHash.length > 0
+    ) {
+      return {
+        username: parsed.username.trim(),
+        salt: parsed.salt,
+        passwordHash: parsed.passwordHash,
+        createdAt: typeof parsed.createdAt === 'string' ? parsed.createdAt : new Date().toISOString(),
+      };
+    }
+  } catch (err) {
+    console.warn('Could not read teacher auth store:', err);
+  }
+  return null;
+}
+
+function hasEnvTeacherPassword(): boolean {
+  return Boolean(process.env.TEACHER_PASSWORD && process.env.TEACHER_PASSWORD.length > 0);
+}
+
+function getTeacherAuthConfigStatus(): { needsSetup: boolean; source: 'env' | 'stored' | 'none' } {
+  if (hasEnvTeacherPassword()) {
+    return { needsSetup: false, source: 'env' };
+  }
+  if (loadStoredTeacherAuth()) {
+    return { needsSetup: false, source: 'stored' };
+  }
+  return { needsSetup: true, source: 'none' };
+}
+
+function verifyTeacherCredentials(usernameInput: string, passwordInput: string): boolean {
+  const normalizedUser = usernameInput.trim().toLowerCase();
+  if (!normalizedUser || !passwordInput) return false;
+
+  if (hasEnvTeacherPassword()) {
+    const envUser = (process.env.TEACHER_USERNAME || '').trim().toLowerCase();
+    const envPass = process.env.TEACHER_PASSWORD || '';
+    if (!envUser) return false;
+    const userOk = safeEqualText(normalizedUser, envUser);
+    const passOk = safeEqualText(passwordInput, envPass);
+    return userOk && passOk;
+  }
+
+  const stored = loadStoredTeacherAuth();
+  if (!stored) return false;
+  const userOk = safeEqualText(normalizedUser, stored.username.toLowerCase());
+  const { hash } = hashPassword(passwordInput, stored.salt);
+  const passOk = safeEqualHex(hash, stored.passwordHash);
+  return userOk && passOk;
+}
+
+function createTeacherSession(username: string): string {
+  const token = crypto.randomBytes(32).toString('hex');
+  teacherSessions.set(token, {
+    username: username.trim(),
+    expiresAt: Date.now() + SESSION_TTL_MS,
+  });
+  return token;
+}
+
+function extractBearerToken(req: express.Request): string | null {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || typeof authHeader !== 'string') return null;
+  if (!authHeader.startsWith('Bearer ')) return null;
+  const token = authHeader.slice(7).trim();
+  return token || null;
+}
+
+function getValidTeacherSession(req: express.Request): TeacherSession | null {
+  const token = extractBearerToken(req);
+  if (!token) return null;
+  const session = teacherSessions.get(token);
+  if (!session) return null;
+  if (session.expiresAt <= Date.now()) {
+    teacherSessions.delete(token);
+    return null;
+  }
+  return session;
+}
+
+function requireTeacherAuth(
+  req: express.Request,
+  res: express.Response,
+  next: express.NextFunction
+): void {
+  const session = getValidTeacherSession(req);
+  if (!session) {
+    res.status(401).json({ error: 'Apenas o professor autenticado pode realizar esta ação.' });
+    return;
+  }
+  next();
+}
 
 function loadState(): WorkshopState {
   try {
@@ -158,6 +305,128 @@ async function startServer() {
     ws.send(JSON.stringify({ type: 'state:sync', payload: state }));
   });
 
+  // Teacher authentication routes (scrypt-hashed, Bearer token kept in memory)
+  app.get('/api/auth/teacher/status', (_req, res) => {
+    const status = getTeacherAuthConfigStatus();
+    res.json(status);
+  });
+
+  app.get('/api/auth/teacher/session', (req, res) => {
+    const session = getValidTeacherSession(req);
+    if (!session) {
+      res.json({ authenticated: false });
+      return;
+    }
+    res.json({ authenticated: true, username: session.username });
+  });
+
+  app.post('/api/auth/teacher/setup', (req, res) => {
+    const status = getTeacherAuthConfigStatus();
+    if (!status.needsSetup) {
+      res.status(403).json({ error: 'A conta de professor já está configurada.' });
+      return;
+    }
+
+    const body = req.body as { username?: unknown; password?: unknown };
+    const username = typeof body?.username === 'string' ? body.username.trim() : '';
+    const password = typeof body?.password === 'string' ? body.password : '';
+
+    if (username.length < 2 || username.length > 60) {
+      res.status(400).json({ error: 'O nome de utilizador deve ter entre 2 e 60 caracteres.' });
+      return;
+    }
+    if (password.length < 6 || password.length > 128) {
+      res.status(400).json({ error: 'A palavra-passe deve ter pelo menos 6 caracteres.' });
+      return;
+    }
+
+    try {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+      const { salt, hash } = hashPassword(password);
+      const record: StoredTeacherAuth = {
+        username,
+        salt,
+        passwordHash: hash,
+        createdAt: new Date().toISOString(),
+      };
+      // Atomic exclusive write ensures setup can only run once
+      fs.writeFileSync(TEACHER_AUTH_FILE, JSON.stringify(record, null, 2), {
+        encoding: 'utf-8',
+        flag: 'wx',
+        mode: 0o600,
+      });
+
+      const token = createTeacherSession(username);
+      res.status(201).json({ ok: true, token, username });
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code === 'EEXIST') {
+        res.status(403).json({ error: 'A conta de professor já foi configurada.' });
+        return;
+      }
+      console.error('Erro ao guardar configuração inicial do professor:', err);
+      res.status(500).json({ error: 'Não foi possível concluir a configuração inicial.' });
+    }
+  });
+
+  app.post('/api/auth/teacher/login', (req, res) => {
+    const status = getTeacherAuthConfigStatus();
+    if (status.needsSetup) {
+      res.status(409).json({ error: 'Configure primeiro o utilizador e palavra-passe do professor.' });
+      return;
+    }
+
+    const ip = req.ip || 'unknown';
+    const now = Date.now();
+    const attempts = teacherLoginAttempts.get(ip);
+
+    if (attempts && attempts.blockedUntil > now) {
+      res.status(429).json({
+        error: 'Demasiadas tentativas falhadas. Aguarde 15 minutos antes de tentar novamente.',
+      });
+      return;
+    }
+
+    const body = req.body as { username?: unknown; password?: unknown };
+    const username = typeof body?.username === 'string' ? body.username.trim() : '';
+    const password = typeof body?.password === 'string' ? body.password : '';
+
+    if (!username || !password) {
+      res.status(400).json({ error: 'Preencha o nome de utilizador e a palavra-passe.' });
+      return;
+    }
+
+    if (!verifyTeacherCredentials(username, password)) {
+      const count = attempts && attempts.blockedUntil <= now
+        ? attempts.count + 1
+        : (attempts?.count || 0) + 1;
+
+      teacherLoginAttempts.set(ip, {
+        count,
+        blockedUntil: count >= 5 ? now + 15 * 60 * 1000 : 0,
+      });
+
+      res.status(count >= 5 ? 429 : 401).json({
+        error: count >= 5
+          ? 'Limite de tentativas atingido. Aguarde 15 minutos.'
+          : 'Nome de utilizador ou palavra-passe incorretos.',
+      });
+      return;
+    }
+
+    teacherLoginAttempts.delete(ip);
+    const token = createTeacherSession(username);
+    res.json({ ok: true, token, username });
+  });
+
+  app.post('/api/auth/teacher/logout', (req, res) => {
+    const token = extractBearerToken(req);
+    if (token) {
+      teacherSessions.delete(token);
+    }
+    res.json({ ok: true });
+  });
+
   // REST API
   app.get('/api/state', (_req, res) => {
     res.json(state);
@@ -177,11 +446,25 @@ async function startServer() {
       return;
     }
 
+    const isTeacher = Boolean(getValidTeacherSession(req));
     const current = state.teams[idx];
+
+    // Students may dismiss (clear to '') a teacherNote, but only the teacher may set a new teacherNote
+    let nextTeacherNote = current.teacherNote;
+    if (typeof body.teacherNote === 'string') {
+      const trimmedNote = body.teacherNote.slice(0, 1000);
+      if (isTeacher || trimmedNote === '') {
+        nextTeacherNote = trimmedNote;
+      } else if (trimmedNote !== current.teacherNote) {
+        res.status(403).json({ error: 'Apenas o professor pode enviar orientações.' });
+        return;
+      }
+    }
+
     const updated: TeamGroup = {
       ...current,
       name: typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 60) : current.name,
-      members: Array.isArray(body.members) ? body.members.slice(0, 8) : current.members,
+      members: Array.isArray(body.members) ? body.members.slice(0, 12) : current.members,
       creature: body.creature ? { ...current.creature, ...body.creature } : current.creature,
       plano: body.plano ? { ...current.plano, ...body.plano } : current.plano,
       titulo: typeof body.titulo === 'string' ? body.titulo.slice(0, 120) : current.titulo,
@@ -191,7 +474,7 @@ async function startServer() {
       revisao: body.revisao ? { ...current.revisao, ...body.revisao } : current.revisao,
       luz: body.luz ? { ...current.luz, ...body.luz } : current.luz,
       aprendemos: typeof body.aprendemos === 'string' ? body.aprendemos.slice(0, 1000) : current.aprendemos,
-      teacherNote: typeof body.teacherNote === 'string' ? body.teacherNote.slice(0, 1000) : current.teacherNote,
+      teacherNote: nextTeacherNote,
       lastActivityAt: new Date().toISOString(),
     };
 
@@ -201,7 +484,7 @@ async function startServer() {
     res.json(updated);
   });
 
-  app.post('/api/teams/:id/tasks', (req, res) => {
+  app.post('/api/teams/:id/tasks', requireTeacherAuth, (req, res) => {
     const id = Number(req.params.id);
     const team = state.teams.find((t) => t.id === id);
     if (!team) {
@@ -254,16 +537,34 @@ async function startServer() {
 
     const body = req.body as Partial<TeamTask>;
     const existing = team.tasks[taskIdx];
-    const updatedTask: TeamTask = {
-      ...existing,
-      title: typeof body.title === 'string' && body.title.trim() ? body.title.trim().slice(0, 140) : existing.title,
-      description: typeof body.description === 'string' ? body.description.trim().slice(0, 400) : existing.description,
-      phase: VALID_PHASES.includes(body.phase as TaskPhase) ? (body.phase as TaskPhase) : existing.phase,
-      status: VALID_STATUSES.includes(body.status as TaskStatus) ? (body.status as TaskStatus) : existing.status,
-      assignee: typeof body.assignee === 'string' && body.assignee.trim() ? body.assignee.trim().slice(0, 40) : existing.assignee,
-      priority: VALID_PRIORITIES.includes(body.priority as TaskPriority) ? (body.priority as TaskPriority) : existing.priority,
-      updatedAt: new Date().toISOString(),
-    };
+    const isTeacher = Boolean(getValidTeacherSession(req));
+
+    // Students may only change task status; editing task details requires teacher auth
+    if (!isTeacher) {
+      const requestedKeys = Object.keys(body || {});
+      const hasNonStatusField = requestedKeys.some((k) => k !== 'status');
+      if (hasNonStatusField || !VALID_STATUSES.includes(body.status as TaskStatus)) {
+        res.status(403).json({ error: 'Apenas o professor pode editar os detalhes das tarefas.' });
+        return;
+      }
+    }
+
+    const updatedTask: TeamTask = isTeacher
+      ? {
+          ...existing,
+          title: typeof body.title === 'string' && body.title.trim() ? body.title.trim().slice(0, 140) : existing.title,
+          description: typeof body.description === 'string' ? body.description.trim().slice(0, 400) : existing.description,
+          phase: VALID_PHASES.includes(body.phase as TaskPhase) ? (body.phase as TaskPhase) : existing.phase,
+          status: VALID_STATUSES.includes(body.status as TaskStatus) ? (body.status as TaskStatus) : existing.status,
+          assignee: typeof body.assignee === 'string' && body.assignee.trim() ? body.assignee.trim().slice(0, 40) : existing.assignee,
+          priority: VALID_PRIORITIES.includes(body.priority as TaskPriority) ? (body.priority as TaskPriority) : existing.priority,
+          updatedAt: new Date().toISOString(),
+        }
+      : {
+          ...existing,
+          status: body.status as TaskStatus,
+          updatedAt: new Date().toISOString(),
+        };
 
     team.tasks[taskIdx] = updatedTask;
     team.lastActivityAt = new Date().toISOString();
@@ -272,7 +573,7 @@ async function startServer() {
     res.json(updatedTask);
   });
 
-  app.delete('/api/teams/:id/tasks/:taskId', (req, res) => {
+  app.delete('/api/teams/:id/tasks/:taskId', requireTeacherAuth, (req, res) => {
     const id = Number(req.params.id);
     const { taskId } = req.params;
     const team = state.teams.find((t) => t.id === id);
@@ -288,7 +589,7 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  app.post('/api/teams/:id/reset', (req, res) => {
+  app.post('/api/teams/:id/reset', requireTeacherAuth, (req, res) => {
     const id = Number(req.params.id);
     const idx = state.teams.findIndex((t) => t.id === id);
     if (idx === -1) {
@@ -364,48 +665,57 @@ app.post('/api/ai/robot-helper/review', async (req, res) => {
       pin?: string;
     };
 
-    if (!teamId || !['approve', 'reject'].includes(decision || '') || !pin) {
+    if (!teamId || !['approve', 'reject'].includes(decision || '')) {
       res.status(400).json({ error: 'Dados do pedido inválidos.' });
       return;
     }
 
-    const configuredPin = process.env.TEACHER_PIN;
+    // Accept either an active teacher Bearer session token OR the configured TEACHER_PIN
+    const hasTeacherSession = Boolean(getValidTeacherSession(req));
+    if (!hasTeacherSession) {
+      const configuredPin = process.env.TEACHER_PIN;
 
-    if (!configuredPin) {
-      res.status(500).json({ error: 'O PIN da professora não está configurado no servidor.' });
-      return;
+      if (!configuredPin) {
+        res.status(401).json({ error: 'Inicie sessão como professor para autorizar pedidos.' });
+        return;
+      }
+
+      if (!pin) {
+        res.status(400).json({ error: 'Introduza o PIN da professora ou inicie sessão.' });
+        return;
+      }
+
+      const ip = req.ip || 'unknown';
+      const attempts = teacherPinAttempts.get(ip);
+      const now = Date.now();
+
+      if (attempts && attempts.blockedUntil > now) {
+        res.status(429).json({
+          error: 'Demasiadas tentativas. Aguarda 15 minutos antes de tentar novamente.',
+        });
+        return;
+      }
+
+      if (!safeEqualText(pin, configuredPin)) {
+        const count = attempts && attempts.blockedUntil <= now
+          ? attempts.count + 1
+          : (attempts?.count || 0) + 1;
+
+        teacherPinAttempts.set(ip, {
+          count,
+          blockedUntil: count >= 5 ? now + 15 * 60 * 1000 : 0,
+        });
+
+        res.status(count >= 5 ? 429 : 401).json({
+          error: count >= 5
+            ? 'Atingiste o limite de tentativas. Aguarda 15 minutos.'
+            : 'PIN incorreto.',
+        });
+        return;
+      }
+
+      teacherPinAttempts.delete(ip);
     }
-
-    const ip = req.ip || 'unknown';
-    const attempts = teacherPinAttempts.get(ip);
-    const now = Date.now();
-
-    if (attempts && attempts.blockedUntil > now) {
-      res.status(429).json({
-        error: 'Demasiadas tentativas. Aguarda 15 minutos antes de tentar novamente.',
-      });
-      return;
-    }
-
-    if (pin !== configuredPin) {
-      const count = attempts && attempts.blockedUntil <= now
-        ? attempts.count + 1
-        : (attempts?.count || 0) + 1;
-
-      teacherPinAttempts.set(ip, {
-        count,
-        blockedUntil: count >= 5 ? now + 15 * 60 * 1000 : 0,
-      });
-
-      res.status(count >= 5 ? 429 : 401).json({
-        error: count >= 5
-          ? 'Atingiste o limite de tentativas. Aguarda 15 minutos.'
-          : 'PIN incorreto.',
-      });
-      return;
-    }
-
-    teacherPinAttempts.delete(ip);
 
     const team = state.teams.find((t) => t.id === Number(teamId));
 
@@ -506,7 +816,7 @@ Responde em português europeu claro, simples e motivador.`;
 });
 
   // AI Classroom Analysis for the Teacher Dashboard
-  app.post('/api/ai/analyze-classroom', async (_req, res) => {
+  app.post('/api/ai/analyze-classroom', requireTeacherAuth, async (_req, res) => {
     try {
       const ai = getGeminiClient();
       const snapshot = state.teams.map(summarizeTeamForPrompt);
@@ -651,7 +961,7 @@ Produz uma análise pedagógica rigorosa, prática e personalizada em português
   });
 
   // Single-team deep AI analysis
-  app.post('/api/ai/analyze-team/:id', async (req, res) => {
+  app.post('/api/ai/analyze-team/:id', requireTeacherAuth, async (req, res) => {
     try {
       const id = Number(req.params.id);
       const team = state.teams.find((t) => t.id === id);

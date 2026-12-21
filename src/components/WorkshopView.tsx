@@ -36,6 +36,8 @@ interface WorkshopViewProps {
   team: TeamGroup;
   allTeams: TeamGroup[];
   backendAvailable?: boolean;
+  isTeacher?: boolean;
+  onBackendDetected?: () => void;
   onUpdateTeam: (patch: Partial<TeamGroup>) => void;
   onUpdateTaskStatus: (taskId: string, status: TaskStatus) => void;
   onResetTeam: () => void;
@@ -67,6 +69,8 @@ export const WorkshopView: React.FC<WorkshopViewProps> = ({
   team,
   allTeams,
   backendAvailable = true,
+  isTeacher = false,
+  onBackendDetected,
   onUpdateTeam,
   onUpdateTaskStatus,
   onResetTeam,
@@ -146,13 +150,23 @@ const askRobotHelper = async (helpType: HelpRequestType) => {
   setRobotError('');
   setRobotWhy('');
 
-  if (!backendAvailable) {
-    setRobotError(
-      'Nesta versão pública estática (GitHub Pages), o robô de IA não está ligado ao servidor. Podem continuar a escrever a história e registar sugestões manualmente abaixo.'
+  const saveLocalPending = () => {
+    onUpdateTeam({
+      ajuda: {
+        ...team.ajuda,
+        pedido: '',
+        status: 'pending',
+        helpType,
+        suggestion: '',
+        whyItHelps: '',
+        requestedAt: new Date().toISOString(),
+        reviewedAt: undefined,
+      },
+    });
+    setRobotWhy(
+      'Pedido registado! No modo estático (sem servidor de IA), a professora pode autorizar uma sugestão do banco criativo no Painel do Professor, ou podem escrever uma sugestão manualmente abaixo.'
     );
-    setRobotLoading(false);
-    return;
-  }
+  };
 
   try {
     const res = await fetch('/api/ai/robot-helper', {
@@ -162,21 +176,45 @@ const askRobotHelper = async (helpType: HelpRequestType) => {
     });
 
     const contentType = res.headers.get('content-type') || '';
-    const data = contentType.includes('application/json')
-      ? ((await res.json()) as { status?: string; error?: string })
-      : {};
+    if (!contentType.includes('application/json')) {
+      saveLocalPending();
+      return;
+    }
+
+    const data = (await res.json()) as { status?: string; error?: string };
 
     if (!res.ok) {
       throw new Error(data.error || 'Erro ao enviar o pedido à professora.');
     }
 
+    if (!backendAvailable) {
+      onBackendDetected?.();
+    }
+
+    onUpdateTeam({
+      ajuda: {
+        ...team.ajuda,
+        pedido: '',
+        status: 'pending',
+        helpType,
+        suggestion: '',
+        whyItHelps: '',
+        requestedAt: new Date().toISOString(),
+        reviewedAt: undefined,
+      },
+    });
     setRobotWhy(
       'Pedido enviado à professora. O robô só responderá depois de autorização.'
     );
   } catch (err) {
-    setRobotError(
-      err instanceof Error ? err.message : 'Erro ao pedir ajuda.'
-    );
+    if (err instanceof TypeError) {
+      // Network unreachable / static hosting without API server
+      saveLocalPending();
+    } else {
+      setRobotError(
+        err instanceof Error ? err.message : 'Erro ao pedir ajuda.'
+      );
+    }
   } finally {
     setRobotLoading(false);
   }
@@ -1000,14 +1038,16 @@ const askRobotHelper = async (helpType: HelpRequestType) => {
                     <Copy className="w-4 h-4" />
                     Copiar história
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmReset(true)}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-red-300 dark:border-red-800 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/40 text-sm font-semibold whitespace-nowrap shrink-0"
-                  >
-                    <RotateCcw className="w-4 h-4" />
-                    Começar de novo
-                  </button>
+                  {isTeacher && (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmReset(true)}
+                      className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-red-300 dark:border-red-800 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/40 text-sm font-semibold whitespace-nowrap shrink-0"
+                    >
+                      <RotateCcw className="w-4 h-4" />
+                      Começar de novo
+                    </button>
+                  )}
                   {copyMessage && (
                     <span role="status" className="text-xs text-slate-600 dark:text-slate-300">
                       {copyMessage}
@@ -1015,7 +1055,7 @@ const askRobotHelper = async (helpType: HelpRequestType) => {
                   )}
                 </div>
 
-                {confirmReset && (
+                {isTeacher && confirmReset && (
                   <div className="flex flex-wrap items-center gap-3 pt-2 text-sm">
                     <span className="text-slate-700 dark:text-slate-200">
                       Apagar o trabalho e tarefas desta equipa?

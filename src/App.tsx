@@ -39,6 +39,7 @@ import { WorkshopView } from './components/WorkshopView.tsx';
 import { TaskBoardView } from './components/TaskBoardView.tsx';
 import { ClassBookView } from './components/ClassBookView.tsx';
 import { TeacherDashboardView } from './components/TeacherDashboardView.tsx';
+import { TeacherLoginCard } from './components/TeacherLoginCard.tsx';
 
 type AppTab = 'oficina' | 'tarefas' | 'livro' | 'professor';
 
@@ -76,13 +77,25 @@ export default function App() {
   const [students, setStudents] = useState<ClassStudent[]>([]);
   const [syncingFirebase, setSyncingFirebase] = useState<boolean>(false);
 
+  // In-memory teacher session state (never stored in localStorage or sessionStorage)
+  const [teacherToken, setTeacherToken] = useState<string | null>(null);
+  const [teacherUsername, setTeacherUsername] = useState<string | null>(null);
+  const [teacherAuthStatus, setTeacherAuthStatus] = useState<{
+    needsSetup: boolean;
+    source: 'env' | 'stored' | 'none';
+  }>({ needsSetup: false, source: 'none' });
+  const [teacherAuthChecked, setTeacherAuthChecked] = useState<boolean>(false);
+
   const isAuthorizedTeacher = isAuthorizedTeacherUser(firebaseUser);
+  const isTeacher = backendAvailable ? Boolean(teacherToken) : isAuthorizedTeacher;
 
   const saveTimersRef = useRef<Record<number, ReturnType<typeof setTimeout>>>({});
   const dirtyTeamsRef = useRef<Record<number, number>>({});
   const backendAvailableRef = useRef<boolean>(false);
   const activeClassIdRef = useRef<string>('');
   const authorizedTeacherUidRef = useRef<string>('');
+  const teacherTokenRef = useRef<string | null>(null);
+  const isTeacherRef = useRef<boolean>(false);
 
   useEffect(() => {
     activeClassIdRef.current = activeClassId;
@@ -92,6 +105,14 @@ export default function App() {
     authorizedTeacherUidRef.current =
       isAuthorizedTeacher && firebaseUser ? firebaseUser.uid : '';
   }, [isAuthorizedTeacher, firebaseUser]);
+
+  useEffect(() => {
+    teacherTokenRef.current = teacherToken;
+  }, [teacherToken]);
+
+  useEffect(() => {
+    isTeacherRef.current = isTeacher;
+  }, [isTeacher]);
 
   // Theme sync with <html> class
   useEffect(() => {
@@ -212,28 +233,55 @@ export default function App() {
     };
 
     const loadInitial = async () => {
-      try {
-        const res = await fetch('/api/state');
-        const contentType = res.headers.get('content-type') || '';
-        if (res.ok && contentType.includes('application/json')) {
-          const data = (await res.json()) as WorkshopState;
-          if (active && data && Array.isArray(data.teams)) {
-            backendAvailableRef.current = true;
-            setBackendAvailable(true);
-            if (!authorizedTeacherUidRef.current || !activeClassIdRef.current) {
-              setWorkshopState(data);
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          const res = await fetch('/api/state', { cache: 'no-store' });
+          const contentType = res.headers.get('content-type') || '';
+          if (res.ok && contentType.includes('application/json')) {
+            const data = (await res.json()) as WorkshopState;
+            if (active && data && Array.isArray(data.teams)) {
+              backendAvailableRef.current = true;
+              setBackendAvailable(true);
+              if (!authorizedTeacherUidRef.current || !activeClassIdRef.current) {
+                setWorkshopState(data);
+              }
+              try {
+                const authRes = await fetch('/api/auth/teacher/status');
+                if (authRes.ok) {
+                  const status = (await authRes.json()) as {
+                    needsSetup: boolean;
+                    source: 'env' | 'stored' | 'none';
+                  };
+                  if (active) setTeacherAuthStatus(status);
+                }
+              } catch {
+                // ignore status error
+              } finally {
+                if (active) setTeacherAuthChecked(true);
+              }
+              connectWs();
+              if (active) setLoading(false);
+              return;
             }
-            connectWs();
-            return;
+          }
+          // Non-JSON response (e.g. static HTML 404 on GitHub Pages) — no need to retry
+          if (res.status === 404 || (res.ok && !contentType.includes('application/json'))) {
+            break;
+          }
+        } catch {
+          if (attempt === 0) {
+            await new Promise((r) => setTimeout(r, 600));
+            continue;
           }
         }
-      } catch {
-        // Static hosting fallback (GitHub Pages / offline)
-      } finally {
-        if (active) setLoading(false);
+        break;
       }
       backendAvailableRef.current = false;
-      if (active) setBackendAvailable(false);
+      if (active) {
+        setBackendAvailable(false);
+        setTeacherAuthChecked(true);
+        setLoading(false);
+      }
     };
 
     void loadInitial();
@@ -262,9 +310,13 @@ export default function App() {
       }
       if (!backendAvailableRef.current) return;
       try {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (teacherTokenRef.current) {
+          headers.Authorization = `Bearer ${teacherTokenRef.current}`;
+        }
         await fetch(`/api/teams/${teamId}`, {
           method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify(updatedTeam),
         });
       } catch {
@@ -275,12 +327,16 @@ export default function App() {
 
   const handleUpdateTeam = useCallback(
     (teamId: number, patch: Partial<TeamGroup>) => {
+      const safePatch: Partial<TeamGroup> = { ...patch };
+      if (!isTeacherRef.current && typeof safePatch.teacherNote === 'string' && safePatch.teacherNote !== '') {
+        delete safePatch.teacherNote;
+      }
       setWorkshopState((prev) => {
         const nextTeams = prev.teams.map((t) => {
           if (t.id !== teamId) return t;
           const updated: TeamGroup = {
             ...t,
-            ...patch,
+            ...safePatch,
             lastActivityAt: new Date().toISOString(),
           };
           persistTeamPatch(teamId, updated);
@@ -293,6 +349,7 @@ export default function App() {
   );
 
   const handleCreateTask = async (teamId: number, task: Omit<TeamTask, 'id' | 'updatedAt'>) => {
+    if (!isTeacherRef.current) return;
     if (authorizedTeacherUidRef.current && activeClassIdRef.current) {
       const created = await createTaskInClass(
         activeClassIdRef.current,
@@ -328,9 +385,13 @@ export default function App() {
       return;
     }
 
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (teacherTokenRef.current) {
+      headers.Authorization = `Bearer ${teacherTokenRef.current}`;
+    }
     const res = await fetch(`/api/teams/${teamId}/tasks`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(task),
     });
     if (res.ok) {
@@ -347,6 +408,13 @@ export default function App() {
   };
 
   const handleUpdateTask = async (teamId: number, taskId: string, patch: Partial<TeamTask>) => {
+    const safePatch: Partial<TeamTask> = isTeacherRef.current
+      ? patch
+      : patch.status
+        ? { status: patch.status }
+        : {};
+    if (Object.keys(safePatch).length === 0) return;
+
     let updatedTaskForFirestore: TeamTask | null = null;
     setWorkshopState((prev) => ({
       ...prev,
@@ -356,7 +424,7 @@ export default function App() {
               ...t,
               tasks: t.tasks.map((task) => {
                 if (task.id !== taskId) return task;
-                const merged = { ...task, ...patch, updatedAt: new Date().toISOString() };
+                const merged = { ...task, ...safePatch, updatedAt: new Date().toISOString() };
                 updatedTaskForFirestore = merged;
                 return merged;
               }),
@@ -376,15 +444,21 @@ export default function App() {
     }
 
     if (backendAvailableRef.current) {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (teacherTokenRef.current) {
+        headers.Authorization = `Bearer ${teacherTokenRef.current}`;
+      }
       await fetch(`/api/teams/${teamId}/tasks/${taskId}`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(patch),
+        headers,
+        body: JSON.stringify(safePatch),
       });
     }
   };
 
   const handleDeleteTask = async (teamId: number, taskId: string) => {
+    if (!isTeacherRef.current) return;
+
     setWorkshopState((prev) => ({
       ...prev,
       teams: prev.teams.map((t) =>
@@ -398,11 +472,20 @@ export default function App() {
     }
 
     if (backendAvailableRef.current) {
-      await fetch(`/api/teams/${teamId}/tasks/${taskId}`, { method: 'DELETE' });
+      const headers: Record<string, string> = {};
+      if (teacherTokenRef.current) {
+        headers.Authorization = `Bearer ${teacherTokenRef.current}`;
+      }
+      await fetch(`/api/teams/${teamId}/tasks/${taskId}`, {
+        method: 'DELETE',
+        headers,
+      });
     }
   };
 
   const handleResetTeam = async (teamId: number) => {
+    if (!isTeacherRef.current) return;
+
     if (authorizedTeacherUidRef.current && activeClassIdRef.current) {
       const currentTeam = workshopState.teams.find((t) => t.id === teamId);
       const assignedStudents = students.filter((s) => s.teamNumber === teamId);
@@ -429,7 +512,14 @@ export default function App() {
       return;
     }
 
-    const res = await fetch(`/api/teams/${teamId}/reset`, { method: 'POST' });
+    const headers: Record<string, string> = {};
+    if (teacherTokenRef.current) {
+      headers.Authorization = `Bearer ${teacherTokenRef.current}`;
+    }
+    const res = await fetch(`/api/teams/${teamId}/reset`, {
+      method: 'POST',
+      headers,
+    });
     if (res.ok) {
       const fresh = (await res.json()) as TeamGroup;
       setWorkshopState((prev) => ({
@@ -440,7 +530,33 @@ export default function App() {
   };
 
   const handleSendTeacherNote = async (teamId: number, note: string) => {
+    if (!isTeacherRef.current) return;
     handleUpdateTeam(teamId, { teacherNote: note });
+  };
+
+  const handleTeacherLoginSuccess = (token: string, username: string) => {
+    setTeacherToken(token);
+    setTeacherUsername(username);
+    setTeacherAuthStatus((prev) => ({ ...prev, needsSetup: false }));
+  };
+
+  const handleTeacherLogout = async () => {
+    const token = teacherTokenRef.current;
+    if (backendAvailableRef.current && token) {
+      try {
+        await fetch('/api/auth/teacher/logout', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+        });
+      } catch {
+        // ignore network error on logout
+      }
+    }
+    setTeacherToken(null);
+    setTeacherUsername(null);
+    if (!backendAvailableRef.current && isAuthorizedTeacher) {
+      await signOutTeacher();
+    }
   };
 
   const handleReportGenerated = (report: ClassroomAIReport) => {
@@ -691,6 +807,11 @@ export default function App() {
                 team={activeTeam}
                 allTeams={workshopState.teams}
                 backendAvailable={backendAvailable}
+                isTeacher={isTeacher}
+                onBackendDetected={() => {
+                  backendAvailableRef.current = true;
+                  setBackendAvailable(true);
+                }}
                 onUpdateTeam={(patch) => handleUpdateTeam(activeTeam.id, patch)}
                 onUpdateTaskStatus={(taskId: string, status: TaskStatus) =>
                   handleUpdateTask(activeTeam.id, taskId, { status })
@@ -703,6 +824,8 @@ export default function App() {
             {tab === 'tarefas' && (
               <TaskBoardView
                 team={activeTeam}
+                isTeacher={isTeacher}
+                onOpenTeacherLogin={() => setTab('professor')}
                 onCreateTask={(task) => handleCreateTask(activeTeam.id, task)}
                 onUpdateTask={(taskId, patch) => handleUpdateTask(activeTeam.id, taskId, patch)}
                 onDeleteTask={(taskId) => handleDeleteTask(activeTeam.id, taskId)}
@@ -713,6 +836,9 @@ export default function App() {
             {tab === 'livro' && (
               <ClassBookView
                 teams={workshopState.teams}
+                isTeacher={isTeacher}
+                onUpdateTeam={handleUpdateTeam}
+                onOpenTeacherLogin={() => setTab('professor')}
                 onSelectTeamWorkshop={(teamId) => {
                   setActiveTeamId(teamId);
                   setTab('oficina');
@@ -721,35 +847,56 @@ export default function App() {
             )}
 
             {tab === 'professor' && (
-              <TeacherDashboardView
-                teams={workshopState.teams}
-                lastReport={workshopState.lastReport}
-                backendAvailable={backendAvailable}
-                authReady={authReady}
-                firebaseUser={firebaseUser}
-                isAuthorizedTeacher={isAuthorizedTeacher}
-                classes={classes}
-                activeClassId={activeClassId}
-                students={students}
-                syncingFirebase={syncingFirebase}
-                onSignInTeacher={handleSignInTeacher}
-                onSignOutTeacher={handleSignOutTeacher}
-                onSelectClass={handleSelectClass}
-                onCreateClass={handleCreateClass}
-                onImportExcelStudents={handleImportExcelStudents}
-                onSaveStudent={handleSaveStudent}
-                onDeleteStudent={handleDeleteStudent}
-                onReportGenerated={handleReportGenerated}
-                onCreateTaskForTeam={handleCreateTask}
-                onUpdateTaskStatusForTeam={(teamId, taskId, status) =>
-                  handleUpdateTask(teamId, taskId, { status })
-                }
-                onSendTeacherNote={handleSendTeacherNote}
-                onOpenTeamWorkshop={(teamId) => {
-                  setActiveTeamId(teamId);
-                  setTab('oficina');
-                }}
-              />
+              isTeacher ? (
+                <TeacherDashboardView
+                  teams={workshopState.teams}
+                  lastReport={workshopState.lastReport}
+                  backendAvailable={backendAvailable}
+                  teacherToken={teacherToken}
+                  teacherUsername={teacherUsername || firebaseUser?.email || null}
+                  onTeacherLogout={handleTeacherLogout}
+                  authReady={authReady}
+                  firebaseUser={firebaseUser}
+                  isAuthorizedTeacher={isAuthorizedTeacher}
+                  classes={classes}
+                  activeClassId={activeClassId}
+                  students={students}
+                  syncingFirebase={syncingFirebase}
+                  onSignInTeacher={handleSignInTeacher}
+                  onSignOutTeacher={handleSignOutTeacher}
+                  onSelectClass={handleSelectClass}
+                  onCreateClass={handleCreateClass}
+                  onImportExcelStudents={handleImportExcelStudents}
+                  onSaveStudent={handleSaveStudent}
+                  onDeleteStudent={handleDeleteStudent}
+                  onReportGenerated={handleReportGenerated}
+                  onCreateTaskForTeam={handleCreateTask}
+                  onUpdateTaskStatusForTeam={(teamId, taskId, status) =>
+                    handleUpdateTask(teamId, taskId, { status })
+                  }
+                  onSendTeacherNote={handleSendTeacherNote}
+                  onUpdateTeam={handleUpdateTeam}
+                  onOpenTeamWorkshop={(teamId) => {
+                    setActiveTeamId(teamId);
+                    setTab('oficina');
+                  }}
+                />
+              ) : teacherAuthChecked ? (
+                <TeacherLoginCard
+                  backendAvailable={backendAvailable}
+                  needsSetup={teacherAuthStatus.needsSetup}
+                  authSource={teacherAuthStatus.source}
+                  onLoginSuccess={handleTeacherLoginSuccess}
+                  onGoogleSignIn={handleSignInTeacher}
+                  googleAuthReady={authReady}
+                  googleEmail={firebaseUser?.email}
+                  googleIsAuthorized={isAuthorizedTeacher}
+                />
+              ) : (
+                <div className="max-w-md mx-auto bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-8 text-center text-sm text-slate-500">
+                  A verificar acesso do professor…
+                </div>
+              )
             )}
           </>
         )}
