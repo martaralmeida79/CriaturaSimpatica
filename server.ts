@@ -212,6 +212,61 @@ function getGeminiClient(): GoogleGenAI {
   });
 }
 
+function isTransientGeminiError(err: unknown): boolean {
+  const rawMsg = err instanceof Error ? err.message : String(err);
+  const lower = rawMsg.toLowerCase();
+  return (
+    rawMsg.includes('503') ||
+    rawMsg.includes('429') ||
+    rawMsg.includes('UNAVAILABLE') ||
+    rawMsg.includes('RESOURCE_EXHAUSTED') ||
+    lower.includes('high demand') ||
+    lower.includes('overloaded') ||
+    lower.includes('temporarily unavailable')
+  );
+}
+
+async function generateContentWithFallback(
+  ai: GoogleGenAI,
+  params: {
+    models: string[];
+    contents: string;
+    thinkingLevel?: ThinkingLevel;
+    responseSchema: Record<string, unknown>;
+  }
+) {
+  let lastError: unknown;
+  for (let i = 0; i < params.models.length; i += 1) {
+    const model = params.models[i];
+    try {
+      const config: Record<string, unknown> = {
+        responseMimeType: 'application/json',
+        responseSchema: params.responseSchema,
+      };
+      if (params.thinkingLevel && !model.includes('flash-lite')) {
+        config.thinkingConfig = { thinkingLevel: params.thinkingLevel };
+      }
+      return await ai.models.generateContent({
+        model,
+        contents: params.contents,
+        config,
+      });
+    } catch (err) {
+      lastError = err;
+      const retryable = isTransientGeminiError(err);
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      const unsupportedParam =
+        rawMsg.includes('INVALID_ARGUMENT') || rawMsg.includes('not found') || rawMsg.includes('404');
+      if (i < params.models.length - 1 && (retryable || unsupportedParam)) {
+        await new Promise((r) => setTimeout(r, 350));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastError;
+}
+
 function formatGeminiError(err: unknown): { status: number; message: string } {
   const rawMsg = err instanceof Error ? err.message : String(err);
   if (rawMsg === 'MISSING_API_KEY') {
@@ -232,9 +287,15 @@ function formatGeminiError(err: unknown): { status: number; message: string } {
       message: 'Limite de utilização da API Gemini atingido temporariamente. Tente novamente dentro de instantes.',
     };
   }
+  if (isTransientGeminiError(err)) {
+    return {
+      status: 503,
+      message: 'O serviço de IA está temporariamente com elevada procura. Tente novamente dentro de alguns segundos.',
+    };
+  }
   return {
     status: 500,
-    message: `Não foi possível concluir a análise de IA: ${rawMsg}`,
+    message: 'Não foi possível concluir a análise de IA neste momento. Tente novamente dentro de instantes.',
   };
 }
 
@@ -768,26 +829,23 @@ Texto atual: "${team.texto || '(ainda vazio)'}".
 Pede-se: ${modeLabel}.
 Responde em português europeu claro, simples e motivador.`;
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
+    const response = await generateContentWithFallback(ai, {
+      models: ['gemini-helium', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen'],
       contents: prompt,
-      config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            suggestion: {
-              type: Type.STRING,
-              description: 'A sugestão curta para o grupo (máx. 18 palavras).',
-            },
-            whyItHelps: {
-              type: Type.STRING,
-              description: 'Explicação simples para as crianças (1 frase).',
-            },
+      thinkingLevel: ThinkingLevel.LOW,
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          suggestion: {
+            type: Type.STRING,
+            description: 'A sugestão curta para o grupo (máx. 18 palavras).',
           },
-          required: ['suggestion', 'whyItHelps'],
+          whyItHelps: {
+            type: Type.STRING,
+            description: 'Explicação simples para as crianças (1 frase).',
+          },
         },
+        required: ['suggestion', 'whyItHelps'],
       },
     });
 
@@ -838,65 +896,62 @@ Produz uma análise pedagógica rigorosa, prática e personalizada em português
    - teacherScript: uma frase acolhedora e específica que o professor pode enviar diretamente para o tablet daquela equipa.
    - rubricScores: pontuações de 1 a 5 (números inteiros) baseadas estritamente nas evidências atuais para: criatividade, estrutura, colaboracao, revisao.`;
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const response = await generateContentWithFallback(ai, {
+        models: ['gemini-helium', 'gemini-3.5-flash-lite', 'gemini-4-neon', 'gemini-4-hydrogen'],
         contents: prompt,
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              classOverview: { type: Type.STRING },
-              classPriorityAction: { type: Type.STRING },
-              collaborationHighlight: { type: Type.STRING },
-              teams: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    teamId: { type: Type.INTEGER },
-                    attentionLevel: { type: Type.STRING },
-                    summary: { type: Type.STRING },
-                    strengths: { type: Type.ARRAY, items: { type: Type.STRING } },
-                    personalizedImprovements: { type: Type.ARRAY, items: { type: Type.STRING } },
-                    suggestedTask: {
-                      type: Type.OBJECT,
-                      properties: {
-                        title: { type: Type.STRING },
-                        description: { type: Type.STRING },
-                        phase: { type: Type.STRING },
-                        priority: { type: Type.STRING },
-                      },
-                      required: ['title', 'description', 'phase', 'priority'],
+        thinkingLevel: ThinkingLevel.MEDIUM,
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            classOverview: { type: Type.STRING },
+            classPriorityAction: { type: Type.STRING },
+            collaborationHighlight: { type: Type.STRING },
+            teams: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  teamId: { type: Type.INTEGER },
+                  attentionLevel: { type: Type.STRING },
+                  summary: { type: Type.STRING },
+                  strengths: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  personalizedImprovements: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  suggestedTask: {
+                    type: Type.OBJECT,
+                    properties: {
+                      title: { type: Type.STRING },
+                      description: { type: Type.STRING },
+                      phase: { type: Type.STRING },
+                      priority: { type: Type.STRING },
                     },
-                    teacherScript: { type: Type.STRING },
-                    rubricScores: {
-                      type: Type.OBJECT,
-                      properties: {
-                        criatividade: { type: Type.INTEGER },
-                        estrutura: { type: Type.INTEGER },
-                        colaboracao: { type: Type.INTEGER },
-                        revisao: { type: Type.INTEGER },
-                      },
-                      required: ['criatividade', 'estrutura', 'colaboracao', 'revisao'],
-                    },
+                    required: ['title', 'description', 'phase', 'priority'],
                   },
-                  required: [
-                    'teamId',
-                    'attentionLevel',
-                    'summary',
-                    'strengths',
-                    'personalizedImprovements',
-                    'suggestedTask',
-                    'teacherScript',
-                    'rubricScores',
-                  ],
+                  teacherScript: { type: Type.STRING },
+                  rubricScores: {
+                    type: Type.OBJECT,
+                    properties: {
+                      criatividade: { type: Type.INTEGER },
+                      estrutura: { type: Type.INTEGER },
+                      colaboracao: { type: Type.INTEGER },
+                      revisao: { type: Type.INTEGER },
+                    },
+                    required: ['criatividade', 'estrutura', 'colaboracao', 'revisao'],
+                  },
                 },
+                required: [
+                  'teamId',
+                  'attentionLevel',
+                  'summary',
+                  'strengths',
+                  'personalizedImprovements',
+                  'suggestedTask',
+                  'teacherScript',
+                  'rubricScores',
+                ],
               },
             },
-            required: ['classOverview', 'classPriorityAction', 'collaborationHighlight', 'teams'],
           },
+          required: ['classOverview', 'classPriorityAction', 'collaborationHighlight', 'teams'],
         },
       });
 
@@ -979,51 +1034,48 @@ ${JSON.stringify(summary, null, 2)}
 
 Devolve JSON estruturado com attentionLevel ("excelente"|"no_caminho"|"precisa_apoio"), summary, strengths (2), personalizedImprovements (3), suggestedTask (title, description, phase, priority), teacherScript (frase curta para o professor enviar à equipa), e rubricScores (1 a 5 para criatividade, estrutura, colaboracao, revisao).`;
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const response = await generateContentWithFallback(ai, {
+        models: ['gemini-helium', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen'],
         contents: prompt,
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              attentionLevel: { type: Type.STRING },
-              summary: { type: Type.STRING },
-              strengths: { type: Type.ARRAY, items: { type: Type.STRING } },
-              personalizedImprovements: { type: Type.ARRAY, items: { type: Type.STRING } },
-              suggestedTask: {
-                type: Type.OBJECT,
-                properties: {
-                  title: { type: Type.STRING },
-                  description: { type: Type.STRING },
-                  phase: { type: Type.STRING },
-                  priority: { type: Type.STRING },
-                },
-                required: ['title', 'description', 'phase', 'priority'],
+        thinkingLevel: ThinkingLevel.LOW,
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            attentionLevel: { type: Type.STRING },
+            summary: { type: Type.STRING },
+            strengths: { type: Type.ARRAY, items: { type: Type.STRING } },
+            personalizedImprovements: { type: Type.ARRAY, items: { type: Type.STRING } },
+            suggestedTask: {
+              type: Type.OBJECT,
+              properties: {
+                title: { type: Type.STRING },
+                description: { type: Type.STRING },
+                phase: { type: Type.STRING },
+                priority: { type: Type.STRING },
               },
-              teacherScript: { type: Type.STRING },
-              rubricScores: {
-                type: Type.OBJECT,
-                properties: {
-                  criatividade: { type: Type.INTEGER },
-                  estrutura: { type: Type.INTEGER },
-                  colaboracao: { type: Type.INTEGER },
-                  revisao: { type: Type.INTEGER },
-                },
-                required: ['criatividade', 'estrutura', 'colaboracao', 'revisao'],
-              },
+              required: ['title', 'description', 'phase', 'priority'],
             },
-            required: [
-              'attentionLevel',
-              'summary',
-              'strengths',
-              'personalizedImprovements',
-              'suggestedTask',
-              'teacherScript',
-              'rubricScores',
-            ],
+            teacherScript: { type: Type.STRING },
+            rubricScores: {
+              type: Type.OBJECT,
+              properties: {
+                criatividade: { type: Type.INTEGER },
+                estrutura: { type: Type.INTEGER },
+                colaboracao: { type: Type.INTEGER },
+                revisao: { type: Type.INTEGER },
+              },
+              required: ['criatividade', 'estrutura', 'colaboracao', 'revisao'],
+            },
           },
+          required: [
+            'attentionLevel',
+            'summary',
+            'strengths',
+            'personalizedImprovements',
+            'suggestedTask',
+            'teacherScript',
+            'rubricScores',
+          ],
         },
       });
 
