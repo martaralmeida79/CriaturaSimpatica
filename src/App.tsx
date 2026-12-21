@@ -43,7 +43,7 @@ import { TeacherLoginCard } from './components/TeacherLoginCard.tsx';
 
 type AppTab = 'oficina' | 'tarefas' | 'livro' | 'professor';
 
-const LOCAL_STORAGE_KEY = 'criatura_simpatica_workshop_v1';
+const LOCAL_STORAGE_KEY = 'criatura_simpatica_workshop_v2';
 
 function loadLocalWorkshopState(): WorkshopState | null {
   try {
