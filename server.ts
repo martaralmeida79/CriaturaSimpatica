@@ -10,6 +10,8 @@ import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
 import { createBlankTeam, createInitialSeedState } from './src/data/seedState.ts';
 import type {
   ClassroomAIReport,
+  StoryReviewCategory,
+  StoryReviewSuggestionItem,
   TaskPhase,
   TaskPriority,
   TaskStatus,
@@ -522,6 +524,31 @@ async function startServer() {
       }
     }
 
+    // Students may update only their decision ('aproveitar' | 'ignorar' | '') on existing review suggestions
+    let nextAjudaRevisao = current.ajudaRevisao;
+    if (body.ajudaRevisao && typeof body.ajudaRevisao === 'object') {
+      if (isTeacher) {
+        nextAjudaRevisao = body.ajudaRevisao;
+      } else if (current.ajudaRevisao && Array.isArray(current.ajudaRevisao.suggestions) && Array.isArray(body.ajudaRevisao.suggestions)) {
+        const incomingDecisions = new Map<string, '' | 'aproveitar' | 'ignorar'>();
+        for (const item of body.ajudaRevisao.suggestions) {
+          if (item && typeof item.id === 'string') {
+            const d = item.decision === 'aproveitar' || item.decision === 'ignorar' ? item.decision : '';
+            incomingDecisions.set(item.id, d);
+          }
+        }
+        nextAjudaRevisao = {
+          ...current.ajudaRevisao,
+          suggestions: current.ajudaRevisao.suggestions.map((existing) => ({
+            ...existing,
+            decision: incomingDecisions.has(existing.id)
+              ? incomingDecisions.get(existing.id)
+              : existing.decision ?? '',
+          })),
+        };
+      }
+    }
+
     const updated: TeamGroup = {
       ...current,
       name: typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 60) : current.name,
@@ -531,6 +558,7 @@ async function startServer() {
       titulo: typeof body.titulo === 'string' ? body.titulo.slice(0, 120) : current.titulo,
       texto: typeof body.texto === 'string' ? body.texto.slice(0, 6000) : current.texto,
       ajuda: body.ajuda ? { ...current.ajuda, ...body.ajuda } : current.ajuda,
+      ...(nextAjudaRevisao ? { ajudaRevisao: nextAjudaRevisao } : {}),
       rever: Array.isArray(body.rever) && body.rever.length === 4 ? (body.rever.map(Boolean) as [boolean, boolean, boolean, boolean]) : current.rever,
       revisao: body.revisao ? { ...current.revisao, ...body.revisao } : current.revisao,
       luz: body.luz ? { ...current.luz, ...body.luz } : current.luz,
@@ -670,10 +698,10 @@ app.post('/api/ai/robot-helper', (req, res) => {
   try {
     const { teamId, helpType } = req.body as {
       teamId?: number;
-      helpType?: 'palavra' | 'rima' | 'ideia';
+      helpType?: 'palavra' | 'rima' | 'ideia' | 'revisao';
     };
 
-    if (!teamId || !['palavra', 'rima', 'ideia'].includes(helpType || '')) {
+    if (!teamId || !['palavra', 'rima', 'ideia', 'revisao'].includes(helpType || '')) {
       res.status(400).json({ error: 'Pedido inválido.' });
       return;
     }
@@ -682,6 +710,33 @@ app.post('/api/ai/robot-helper', (req, res) => {
 
     if (!team) {
       res.status(404).json({ error: 'Equipa não encontrada.' });
+      return;
+    }
+
+    if (helpType === 'revisao') {
+      if (!team.texto.trim()) {
+        res.status(400).json({ error: 'Escrevam primeiro a história antes de pedir revisão ao robô.' });
+        return;
+      }
+
+      if (team.ajudaRevisao?.status === 'pending') {
+        res.status(409).json({ error: 'Já existe um pedido de revisão à espera de autorização.' });
+        return;
+      }
+
+      team.ajudaRevisao = {
+        status: 'pending',
+        storySnapshot: team.texto,
+        storyTitleSnapshot: team.titulo,
+        requestedAt: new Date().toISOString(),
+        summary: '',
+        suggestions: [],
+      };
+
+      persistState();
+      broadcastState();
+
+      res.json({ ok: true, status: 'pending', requestKind: 'revisao' });
       return;
     }
 
@@ -704,7 +759,7 @@ app.post('/api/ai/robot-helper', (req, res) => {
     persistState();
     broadcastState();
 
-    res.json({ ok: true, status: 'pending' });
+    res.json({ ok: true, status: 'pending', requestKind: 'ajuda' });
   } catch (err) {
     console.error('Erro ao registar pedido de ajuda:', err);
     res.status(500).json({ error: 'Não foi possível registar o pedido.' });
@@ -717,14 +772,17 @@ const teacherPinAttempts = new Map<
   { count: number; blockedUntil: number }
 >();
 
-// Autorizar ou rejeitar um pedido de ajuda
+// Autorizar ou rejeitar um pedido de ajuda (palavra/rima/ideia OU revisão da história)
 app.post('/api/ai/robot-helper/review', async (req, res) => {
   try {
-    const { teamId, decision, pin } = req.body as {
+    const { teamId, decision, pin, requestKind } = req.body as {
       teamId?: number;
       decision?: 'approve' | 'reject';
       pin?: string;
+      requestKind?: 'ajuda' | 'revisao';
     };
+
+    const kind: 'ajuda' | 'revisao' = requestKind === 'revisao' ? 'revisao' : 'ajuda';
 
     if (!teamId || !['approve', 'reject'].includes(decision || '')) {
       res.status(400).json({ error: 'Dados do pedido inválidos.' });
@@ -782,6 +840,162 @@ app.post('/api/ai/robot-helper/review', async (req, res) => {
 
     if (!team) {
       res.status(404).json({ error: 'Equipa não encontrada.' });
+      return;
+    }
+
+    // Revisão completa da história (etapa «Rever»)
+    if (kind === 'revisao') {
+      if (team.ajudaRevisao?.status !== 'pending') {
+        res.status(409).json({ error: 'Este pedido de revisão já não está pendente.' });
+        return;
+      }
+
+      if (decision === 'reject') {
+        team.ajudaRevisao = {
+          ...team.ajudaRevisao,
+          status: 'rejected',
+          reviewedAt: new Date().toISOString(),
+        };
+
+        persistState();
+        broadcastState();
+
+        res.json({ ok: true, status: 'rejected', requestKind: 'revisao' });
+        return;
+      }
+
+      const storyToReview = (team.ajudaRevisao.storySnapshot || team.texto || '').trim();
+      const titleToReview = (team.ajudaRevisao.storyTitleSnapshot || team.titulo || '').trim();
+
+      if (!storyToReview) {
+        res.status(400).json({ error: 'A história está vazia e não pode ser revista.' });
+        return;
+      }
+
+      const ai = getGeminiClient();
+
+      const reviewPrompt = `És o Robô Simpático de uma oficina de escrita do 2.º ano do 1.º Ciclo (crianças de 7-8 anos) em Portugal.
+Regras pedagógicas MUITO importantes:
+- Usa sempre português europeu simples, carinhoso e encorajador.
+- NÃO reescrevas a história toda.
+- NÃO substituas o texto original: apresenta sugestões curtas e organizadas para as crianças lerem e escolherem o que querem aproveitar.
+- Analisa estes 5 aspetos:
+  1. "ortografia": palavras mal escritas e a forma correta.
+  2. "pontuacao": pontos finais, vírgulas, pontos de interrogação/exclamação e maiúsculas.
+  3. "frases": frases incompletas ou pouco claras.
+  4. "organizacao": encadeamento dos acontecimentos e se há princípio, meio e fim.
+  5. "clareza": pequenas melhorias simples de vocabulário ou clareza para tornar a história mais interessante.
+- Devolve entre 1 e 8 sugestões concretas e úteis, citando em "original" a palavra ou frase exata da história.
+- Se o texto já estiver muito bom, dá 1 ou 2 sugestões suaves de enriquecimento.
+
+Criatura da equipa: ${team.creature.nome || 'sem nome'}.
+Título: "${titleToReview || '(sem título)'}".
+Plano da equipa: Quem=${team.plano.quem}; Onde=${team.plano.onde}; Problema=${team.plano.problema}; Solução=${team.plano.solucao}.
+História atual para rever:
+"""
+${storyToReview}
+"""`;
+
+      const response = await generateContentWithFallback(ai, {
+        models: ['gemini-helium', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen'],
+        contents: reviewPrompt,
+        thinkingLevel: ThinkingLevel.LOW,
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            summary: {
+              type: Type.STRING,
+              description: 'Resumo curto e encorajador para os alunos (1 a 2 frases).',
+            },
+            suggestions: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  category: {
+                    type: Type.STRING,
+                    description: 'Uma de: ortografia, pontuacao, frases, organizacao, clareza.',
+                  },
+                  original: {
+                    type: Type.STRING,
+                    description: 'Expressão ou frase original exata retirada da história.',
+                  },
+                  suggestion: {
+                    type: Type.STRING,
+                    description: 'Sugestão curta de melhoria sem reescrever a história toda.',
+                  },
+                  explanation: {
+                    type: Type.STRING,
+                    description: 'Explicação simples e pedagógica para crianças de 7-8 anos (1 frase).',
+                  },
+                },
+                required: ['category', 'original', 'suggestion', 'explanation'],
+              },
+            },
+          },
+          required: ['summary', 'suggestions'],
+        },
+      });
+
+      const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+        summary?: string;
+        suggestions?: Array<{
+          category?: string;
+          original?: string;
+          suggestion?: string;
+          explanation?: string;
+        }>;
+      };
+
+      const validCategories: StoryReviewCategory[] = [
+        'ortografia',
+        'pontuacao',
+        'frases',
+        'organizacao',
+        'clareza',
+      ];
+
+      const normalizedSuggestions: StoryReviewSuggestionItem[] = Array.isArray(parsed.suggestions)
+        ? parsed.suggestions
+            .slice(0, 10)
+            .filter((item) => item && (item.original || item.suggestion))
+            .map((item, idx) => ({
+              id: `rev-${idx + 1}`,
+              category: validCategories.includes(item.category as StoryReviewCategory)
+                ? (item.category as StoryReviewCategory)
+                : 'clareza',
+              original: String(item.original ?? '').trim().slice(0, 400),
+              suggestion: String(item.suggestion ?? '').trim().slice(0, 400),
+              explanation: String(item.explanation ?? '').trim().slice(0, 400),
+              decision: '',
+            }))
+        : [];
+
+      const summary = String(
+        parsed.summary ||
+          'Muito bom trabalho! Leiam as sugestões com calma e escolham as que querem aproveitar.'
+      )
+        .trim()
+        .slice(0, 600);
+
+      team.ajudaRevisao = {
+        ...team.ajudaRevisao,
+        status: 'answered',
+        summary,
+        suggestions: normalizedSuggestions,
+        reviewedAt: new Date().toISOString(),
+      };
+
+      persistState();
+      broadcastState();
+
+      res.json({
+        ok: true,
+        status: 'answered',
+        requestKind: 'revisao',
+        summary,
+        suggestions: normalizedSuggestions,
+      });
       return;
     }
 

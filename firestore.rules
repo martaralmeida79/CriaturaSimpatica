@@ -133,6 +133,33 @@ service cloud.firestore {
         (!('reviewedAt' in a) || (a.reviewedAt is string && a.reviewedAt.size() <= 64));
     }
 
+    function isValidAjudaRevisaoMap(r) {
+      return r is map &&
+        r.keys().hasAll(['status', 'storySnapshot', 'storyTitleSnapshot']) &&
+        r.keys().hasOnly(['status', 'storySnapshot', 'storyTitleSnapshot', 'requestedAt', 'reviewedAt', 'summary', 'suggestions']) &&
+        r.status in ['none', 'pending', 'approved', 'rejected', 'answered'] &&
+        r.storySnapshot is string && r.storySnapshot.size() <= 6000 &&
+        r.storyTitleSnapshot is string && r.storyTitleSnapshot.size() <= 120 &&
+        (!('requestedAt' in r) || (r.requestedAt is string && r.requestedAt.size() <= 64)) &&
+        (!('reviewedAt' in r) || (r.reviewedAt is string && r.reviewedAt.size() <= 64)) &&
+        (!('summary' in r) || (r.summary is string && r.summary.size() <= 600)) &&
+        (!('suggestions' in r) || (
+          r.suggestions is list &&
+          r.suggestions.size() <= 12 &&
+          (r.suggestions.size() == 0 || (
+            r.suggestions[0] is map &&
+            r.suggestions[0].keys().hasAll(['id', 'category', 'original', 'suggestion', 'explanation']) &&
+            r.suggestions[0].keys().hasOnly(['id', 'category', 'original', 'suggestion', 'explanation', 'decision']) &&
+            r.suggestions[0].id is string && r.suggestions[0].id.size() <= 64 &&
+            r.suggestions[0].category in ['ortografia', 'pontuacao', 'frases', 'organizacao', 'clareza'] &&
+            r.suggestions[0].original is string && r.suggestions[0].original.size() <= 400 &&
+            r.suggestions[0].suggestion is string && r.suggestions[0].suggestion.size() <= 400 &&
+            r.suggestions[0].explanation is string && r.suggestions[0].explanation.size() <= 400 &&
+            (!('decision' in r.suggestions[0]) || r.suggestions[0].decision in ['', 'aproveitar', 'ignorar'])
+          ))
+        ));
+    }
+
     function isValidRevisaoMap(r) {
       return r is map &&
         r.keys().hasAll(['gostamos', 'melhorar', 'reviewerGroup']) &&
@@ -165,7 +192,7 @@ service cloud.firestore {
 
     function isValidClassTeam(data, classId, teamId) {
       return data.keys().hasAll(['id', 'classId', 'ownerUid', 'teamNumber', 'name', 'members', 'creature', 'plano', 'titulo', 'texto', 'ajuda', 'rever', 'revisao', 'luz', 'aprendemos', 'teacherNote', 'lastActivityAt', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'classId', 'ownerUid', 'teamNumber', 'name', 'members', 'creature', 'plano', 'titulo', 'texto', 'ajuda', 'rever', 'revisao', 'luz', 'aprendemos', 'teacherNote', 'lastActivityAt', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'classId', 'ownerUid', 'teamNumber', 'name', 'members', 'creature', 'plano', 'titulo', 'texto', 'ajuda', 'ajudaRevisao', 'rever', 'revisao', 'luz', 'aprendemos', 'teacherNote', 'lastActivityAt', 'createdAt', 'updatedAt']) &&
         data.id is string && data.id == teamId && isValidTeamId(data.id) &&
         data.classId is string && data.classId == classId && isValidId(data.classId) &&
         data.ownerUid is string && data.ownerUid == request.auth.uid && data.ownerUid.size() <= 128 &&
@@ -178,6 +205,7 @@ service cloud.firestore {
         data.titulo is string && data.titulo.size() <= 120 &&
         data.texto is string && data.texto.size() <= 6000 &&
         isValidAjudaMap(data.ajuda) &&
+        (!('ajudaRevisao' in data) || isValidAjudaRevisaoMap(data.ajudaRevisao)) &&
         data.rever is list && data.rever.size() == 4 && data.rever[0] is bool && data.rever[1] is bool && data.rever[2] is bool && data.rever[3] is bool &&
         isValidRevisaoMap(data.revisao) &&
         isValidLuzMap(data.luz) &&

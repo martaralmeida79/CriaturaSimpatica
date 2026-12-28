@@ -205,10 +205,17 @@ export default function App() {
                 if (now - localDirtyAt < 1200) {
                   const local = prev.teams.find((t) => t.id === incoming.id);
                   if (local) {
+                    const acceptIncomingReview =
+                      local.ajudaRevisao?.status === 'pending' &&
+                      (incoming.ajudaRevisao?.status === 'answered' ||
+                        incoming.ajudaRevisao?.status === 'rejected');
                     return {
                       ...local,
                       tasks: incoming.tasks,
                       teacherNote: incoming.teacherNote,
+                      ajudaRevisao: acceptIncomingReview
+                        ? incoming.ajudaRevisao
+                        : local.ajudaRevisao,
                     };
                   }
                 }

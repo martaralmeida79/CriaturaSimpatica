@@ -18,6 +18,8 @@ import type {
   EyeCount,
   HelpRequestType,
   LightValue,
+  StoryReviewCategory,
+  StoryReviewSuggestionDecision,
   TaskPhase,
   TaskStatus,
   TeamGroup,
@@ -65,6 +67,32 @@ const REVIEW_CHECKS = [
   'O nome da criatura é sempre o mesmo.',
 ];
 
+const REVIEW_CATEGORY_META: Record<
+  StoryReviewCategory,
+  { label: string; badgeClass: string }
+> = {
+  ortografia: {
+    label: 'Ortografia',
+    badgeClass: 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300',
+  },
+  pontuacao: {
+    label: 'Pontuação',
+    badgeClass: 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300',
+  },
+  frases: {
+    label: 'Construção das frases',
+    badgeClass: 'bg-violet-100 text-violet-800 dark:bg-violet-950/60 dark:text-violet-300',
+  },
+  organizacao: {
+    label: 'Organização',
+    badgeClass: 'bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300',
+  },
+  clareza: {
+    label: 'Clareza e vocabulário',
+    badgeClass: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300',
+  },
+};
+
 export const WorkshopView: React.FC<WorkshopViewProps> = ({
   team,
   allTeams,
@@ -83,6 +111,8 @@ export const WorkshopView: React.FC<WorkshopViewProps> = ({
   const [robotLoading, setRobotLoading] = useState(false);
   const [robotError, setRobotError] = useState('');
   const [robotWhy, setRobotWhy] = useState('');
+  const [reviewLoading, setReviewLoading] = useState(false);
+  const [reviewError, setReviewError] = useState('');
 
   const currentPhase = STEP_META[step].phase;
   const phaseTasks = team.tasks.filter((t) => t.phase === currentPhase);
@@ -220,6 +250,82 @@ const askRobotHelper = async (helpType: HelpRequestType) => {
   }
 };
 
+
+const askRobotStoryReview = async () => {
+  if (!team.texto.trim()) {
+    setReviewError('Escrevam primeiro a história no passo 3 antes de pedir ajuda para rever.');
+    return;
+  }
+
+  setReviewLoading(true);
+  setReviewError('');
+
+  const saveLocalPendingReview = () => {
+    onUpdateTeam({
+      ajudaRevisao: {
+        status: 'pending',
+        storySnapshot: team.texto,
+        storyTitleSnapshot: team.titulo,
+        requestedAt: new Date().toISOString(),
+        summary: '',
+        suggestions: [],
+      },
+    });
+  };
+
+  try {
+    const res = await fetch('/api/ai/robot-helper', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ teamId: team.id, helpType: 'revisao' }),
+    });
+
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) {
+      saveLocalPendingReview();
+      return;
+    }
+
+    const data = (await res.json()) as { status?: string; error?: string };
+
+    if (!res.ok) {
+      throw new Error(data.error || 'Erro ao enviar o pedido de revisão à professora.');
+    }
+
+    if (!backendAvailable) {
+      onBackendDetected?.();
+    }
+
+    saveLocalPendingReview();
+  } catch (err) {
+    if (err instanceof TypeError) {
+      saveLocalPendingReview();
+    } else {
+      setReviewError(
+        err instanceof Error ? err.message : 'Erro ao pedir ajuda para rever a história.'
+      );
+    }
+  } finally {
+    setReviewLoading(false);
+  }
+};
+
+const handleReviewSuggestionDecision = (
+  suggestionId: string,
+  decision: StoryReviewSuggestionDecision
+) => {
+  if (!team.ajudaRevisao?.suggestions) return;
+  onUpdateTeam({
+    ajudaRevisao: {
+      ...team.ajudaRevisao,
+      suggestions: team.ajudaRevisao.suggestions.map((item) =>
+        item.id === suggestionId
+          ? { ...item, decision: item.decision === decision ? '' : decision }
+          : item
+      ),
+    },
+  });
+};
 
   const cycleTaskStatus = (task: TeamTask) => {
     const nextStatus: TaskStatus =
@@ -842,6 +948,175 @@ const askRobotHelper = async (helpType: HelpRequestType) => {
                   <p className="text-sm italic text-slate-500 dark:text-slate-400">
                     Ainda não há história escrita para rever. Voltem ao passo 3.
                   </p>
+                )}
+              </div>
+
+              {/* AI Story Review Helper (Reuses teacher authorization workflow) */}
+              <div className="bg-blue-50/60 dark:bg-blue-950/25 border border-blue-200 dark:border-blue-900 rounded-xl p-5 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                      <Sparkles className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                      Ajuda do robô para rever a história
+                    </h3>
+                    <p className="text-xs text-slate-600 dark:text-slate-400">
+                      O robô só analisa a história depois da autorização da professora e nunca muda o vosso texto sozinho.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={
+                      reviewLoading ||
+                      !team.texto.trim() ||
+                      team.ajudaRevisao?.status === 'pending'
+                    }
+                    onClick={() => void askRobotStoryReview()}
+                    className="min-h-[42px] px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    {reviewLoading
+                      ? 'A enviar pedido…'
+                      : 'Pedir ajuda ao robô para rever a história'}
+                  </button>
+                </div>
+
+                {!team.texto.trim() && (
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Escrevam primeiro a história no passo 3 para poderem pedir uma revisão.
+                  </p>
+                )}
+
+                {reviewLoading && (
+                  <p className="text-xs text-blue-700 dark:text-blue-300">
+                    A enviar pedido de revisão à professora…
+                  </p>
+                )}
+
+                {team.ajudaRevisao?.status === 'pending' && (
+                  <p className="text-xs font-medium text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-lg px-3.5 py-2.5">
+                    Pedido enviado à professora para rever a história. O robô só vai analisar o texto depois da autorização da professora.
+                  </p>
+                )}
+
+                {team.ajudaRevisao?.status === 'rejected' && (
+                  <p className="text-xs text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3.5 py-2.5">
+                    A professora sugeriu fazerem primeiro a revisão em equipa antes de pedir ajuda ao robô.
+                  </p>
+                )}
+
+                {reviewError && (
+                  <p role="alert" className="text-xs font-medium text-red-600 dark:text-red-400">
+                    {reviewError}
+                  </p>
+                )}
+
+                {team.ajudaRevisao?.status === 'answered' && (
+                  <div className="space-y-3 pt-1">
+                    {team.ajudaRevisao.storySnapshot !== team.texto && (
+                      <p className="text-xs text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-lg px-3 py-2">
+                        Atenção: já alteraram o texto depois deste pedido. Estas sugestões são da versão anterior da história — podem pedir uma nova revisão se quiserem.
+                      </p>
+                    )}
+
+                    {team.ajudaRevisao.summary && (
+                      <p className="text-xs sm:text-sm text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-lg px-3.5 py-2.5">
+                        {team.ajudaRevisao.summary}
+                      </p>
+                    )}
+
+                    {team.ajudaRevisao.suggestions && team.ajudaRevisao.suggestions.length > 0 ? (
+                      <div className="space-y-2.5">
+                        {team.ajudaRevisao.suggestions.map((item) => {
+                          const meta =
+                            REVIEW_CATEGORY_META[item.category] || REVIEW_CATEGORY_META.clareza;
+                          return (
+                            <div
+                              key={item.id}
+                              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-2.5"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span
+                                  className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${meta.badgeClass}`}
+                                >
+                                  {meta.label}
+                                </span>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    aria-pressed={item.decision === 'aproveitar'}
+                                    onClick={() =>
+                                      handleReviewSuggestionDecision(item.id, 'aproveitar')
+                                    }
+                                    className={`px-3 py-1 rounded-lg border text-xs font-semibold transition-colors ${
+                                      item.decision === 'aproveitar'
+                                        ? 'bg-emerald-600 border-emerald-600 text-white'
+                                        : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-emerald-500'
+                                    }`}
+                                  >
+                                    Quero aproveitar
+                                  </button>
+                                  <button
+                                    type="button"
+                                    aria-pressed={item.decision === 'ignorar'}
+                                    onClick={() =>
+                                      handleReviewSuggestionDecision(item.id, 'ignorar')
+                                    }
+                                    className={`px-3 py-1 rounded-lg border text-xs font-semibold transition-colors ${
+                                      item.decision === 'ignorar'
+                                        ? 'bg-slate-800 dark:bg-slate-200 border-slate-800 dark:border-slate-200 text-white dark:text-slate-900'
+                                        : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-slate-400'
+                                    }`}
+                                  >
+                                    Manter como está
+                                  </button>
+                                </div>
+                              </div>
+
+                              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
+                                <div className="rounded-lg bg-slate-50 dark:bg-slate-800/60 p-2.5 space-y-0.5">
+                                  <span className="block font-semibold text-slate-500 dark:text-slate-400">
+                                    Na vossa história:
+                                  </span>
+                                  <p className="text-slate-800 dark:text-slate-200 whitespace-pre-wrap">
+                                    {item.original}
+                                  </p>
+                                </div>
+                                <div className="rounded-lg bg-blue-50/70 dark:bg-blue-950/30 p-2.5 space-y-0.5">
+                                  <span className="block font-semibold text-blue-700 dark:text-blue-300">
+                                    Sugestão:
+                                  </span>
+                                  <p className="text-slate-900 dark:text-slate-100 whitespace-pre-wrap">
+                                    {item.suggestion}
+                                  </p>
+                                </div>
+                              </div>
+
+                              <p className="text-xs text-slate-600 dark:text-slate-300">
+                                <span className="font-semibold">Porquê?</span> {item.explanation}
+                              </p>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <p className="text-xs text-emerald-700 dark:text-emerald-300">
+                        Parabéns! O robô não encontrou problemas para corrigir nesta história.
+                      </p>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <p className="text-xs text-slate-600 dark:text-slate-400">
+                        Decidam em equipa quais sugestões querem usar. O texto só muda quando vocês o editarem!
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => goToStep(2)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-blue-300 dark:border-blue-700 bg-white dark:bg-slate-900 text-xs font-semibold text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/40 whitespace-nowrap"
+                      >
+                        <ArrowLeft className="w-3.5 h-3.5" />
+                        Voltar ao passo 3 para editar
+                      </button>
+                    </div>
+                  </div>
                 )}
               </div>
 

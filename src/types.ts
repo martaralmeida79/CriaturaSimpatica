@@ -61,6 +61,34 @@ export interface StoryHelp {
   reviewedAt?: string;
 }
 
+export type StoryReviewCategory =
+  | 'ortografia'
+  | 'pontuacao'
+  | 'frases'
+  | 'organizacao'
+  | 'clareza';
+
+export type StoryReviewSuggestionDecision = '' | 'aproveitar' | 'ignorar';
+
+export interface StoryReviewSuggestionItem {
+  id: string;
+  category: StoryReviewCategory;
+  original: string;
+  suggestion: string;
+  explanation: string;
+  decision?: StoryReviewSuggestionDecision;
+}
+
+export interface StoryReviewHelp {
+  status: HelpRequestStatus;
+  storySnapshot: string;
+  storyTitleSnapshot: string;
+  requestedAt?: string;
+  reviewedAt?: string;
+  summary?: string;
+  suggestions?: StoryReviewSuggestionItem[];
+}
+
 export interface PeerReview {
   checks: [boolean, boolean, boolean, boolean];
   gostamos: string;
@@ -114,6 +142,7 @@ export interface TeamGroup {
   titulo: string;
   texto: string;
   ajuda: StoryHelp;
+  ajudaRevisao?: StoryReviewHelp;
   rever: [boolean, boolean, boolean, boolean];
   revisao: {
     gostamos: string;

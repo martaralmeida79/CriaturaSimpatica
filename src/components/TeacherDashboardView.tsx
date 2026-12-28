@@ -32,7 +32,10 @@ import {
   PRIORITY_LABELS,
   STATUS_LABELS,
 } from '../utils/teamHelpers.ts';
-import { generateLocalRobotSuggestion } from '../utils/robotSuggestions.ts';
+import {
+  generateLocalRobotSuggestion,
+  generateLocalStoryReview,
+} from '../utils/robotSuggestions.ts';
 import { CreatureSvg } from './CreatureSvg.tsx';
 import { TeacherClassManager } from './TeacherClassManager.tsx';
 
@@ -146,13 +149,42 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
   const [errorMsg, setErrorMsg] = useState('');
   const [noteDraft, setNoteDraft] = useState('');
   const [actionFeedback, setActionFeedback] = useState('');
-  const [reviewingTeamId, setReviewingTeamId] = useState<number | null>(null);
+  const [reviewingKey, setReviewingKey] = useState<string | null>(null);
   const [teacherPin, setTeacherPin] = useState('');
   const autoTriggeredRef = useRef(false);
 
-  const pendingHelpTeams = teams.filter((t) => t.ajuda.status === 'pending');
+  const pendingHelpRequests: Array<{
+    team: TeamGroup;
+    requestKind: 'ajuda' | 'revisao';
+    label: string;
+    detail: string;
+  }> = [];
 
-  
+  for (const t of teams) {
+    if (t.ajuda.status === 'pending') {
+      const typeLabel =
+        t.ajuda.helpType === 'rima'
+          ? 'Pedir 1 rima'
+          : t.ajuda.helpType === 'ideia'
+            ? 'Ideia para o final'
+            : 'Pedir 1 palavra';
+      pendingHelpRequests.push({
+        team: t,
+        requestKind: 'ajuda',
+        label: typeLabel,
+        detail: `Criatura: ${t.creature.nome || 'Sem nome'} · ${getWordCount(t.texto)} palavras escritas`,
+      });
+    }
+    if (t.ajudaRevisao?.status === 'pending') {
+      const snapshotWords = getWordCount(t.ajudaRevisao.storySnapshot || t.texto);
+      pendingHelpRequests.push({
+        team: t,
+        requestKind: 'revisao',
+        label: 'Rever história completa (IA)',
+        detail: `Criatura: ${t.creature.nome || 'Sem nome'} · ${snapshotWords} palavras na versão enviada`,
+      });
+    }
+  }
 
   const buildAuthHeaders = (includeJson = false): Record<string, string> => {
     const headers: Record<string, string> = {};
@@ -163,11 +195,38 @@ export const TeacherDashboardView: React.FC<TeacherDashboardViewProps> = ({
 
 const handleReviewHelp = async (
   teamId: number,
-  decision: 'approve' | 'reject'
+  decision: 'approve' | 'reject',
+  requestKind: 'ajuda' | 'revisao' = 'ajuda'
 ) => {
   if (!backendAvailable) {
     const targetTeam = teams.find((t) => t.id === teamId);
     if (!targetTeam) return;
+
+    if (requestKind === 'revisao') {
+      if (!targetTeam.ajudaRevisao) return;
+      if (decision === 'reject') {
+        onUpdateTeam(teamId, {
+          ajudaRevisao: {
+            ...targetTeam.ajudaRevisao,
+            status: 'rejected',
+            reviewedAt: new Date().toISOString(),
+          },
+        });
+        return;
+      }
+      const localReview = generateLocalStoryReview(targetTeam);
+      onUpdateTeam(teamId, {
+        ajudaRevisao: {
+          ...targetTeam.ajudaRevisao,
+          status: 'answered',
+          summary: localReview.summary,
+          suggestions: localReview.suggestions,
+          reviewedAt: new Date().toISOString(),
+        },
+      });
+      return;
+    }
+
     if (decision === 'reject') {
       onUpdateTeam(teamId, {
         ajuda: {
@@ -193,7 +252,8 @@ const handleReviewHelp = async (
     return;
   }
 
-  setReviewingTeamId(teamId);
+  const key = `${teamId}-${requestKind}`;
+  setReviewingKey(key);
   setErrorMsg('');
 
   try {
@@ -204,6 +264,7 @@ const handleReviewHelp = async (
         teamId,
         decision,
         pin: teacherPin,
+        requestKind,
       }),
     });
 
@@ -222,7 +283,7 @@ const handleReviewHelp = async (
       err instanceof Error ? err.message : 'Erro ao processar autorização.'
     );
   } finally {
-    setReviewingTeamId(null);
+    setReviewingKey(null);
   }
 };
 
@@ -454,7 +515,7 @@ const handleReviewHelp = async (
       )}
 
       {/* Pending Robot Help Authorizations */}
-      {pendingHelpTeams.length > 0 && (
+      {pendingHelpRequests.length > 0 && (
         <section
           aria-label="Pedidos de ajuda ao robô"
           className="bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 rounded-2xl p-5 space-y-3"
@@ -462,7 +523,7 @@ const handleReviewHelp = async (
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <h3 className="text-base font-display font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-amber-600 dark:text-amber-400" />
-              Pedidos de ajuda ao robô a aguardar autorização ({pendingHelpTeams.length})
+              Pedidos de ajuda ao robô a aguardar autorização ({pendingHelpRequests.length})
             </h3>
             {teacherToken || (!backendAvailable && isAuthorizedTeacher) ? (
               <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
@@ -492,44 +553,46 @@ const handleReviewHelp = async (
             )}
           </div>
           <div className="divide-y divide-slate-100 dark:divide-slate-800">
-            {pendingHelpTeams.map((t) => {
-              const typeLabel =
-                t.ajuda.helpType === 'rima'
-                  ? 'Pedir 1 rima'
-                  : t.ajuda.helpType === 'ideia'
-                    ? 'Ideia para o final'
-                    : 'Pedir 1 palavra';
-              const busy = reviewingTeamId === t.id;
+            {pendingHelpRequests.map((reqItem) => {
+              const t = reqItem.team;
+              const key = `${t.id}-${reqItem.requestKind}`;
+              const busy = reviewingKey === key;
               const canReview =
                 Boolean(teacherToken) ||
                 (!backendAvailable && isAuthorizedTeacher) ||
                 teacherPin.length === 6;
               return (
                 <div
-                  key={t.id}
+                  key={key}
                   className="py-3 first:pt-1 last:pb-0 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                 >
                   <div>
                     <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                      {t.name} · {typeLabel}
+                      {t.name} · {reqItem.label}
                     </p>
                     <p className="text-xs text-slate-500 dark:text-slate-400">
-                      Criatura: {t.creature.nome || 'Sem nome'} · {getWordCount(t.texto)} palavras escritas
+                      {reqItem.detail}
                     </p>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
                     <button
                       type="button"
                       disabled={busy || !canReview}
-                      onClick={() => handleReviewHelp(t.id, 'approve')}
+                      onClick={() => handleReviewHelp(t.id, 'approve', reqItem.requestKind)}
                       className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold disabled:opacity-50 whitespace-nowrap"
                     >
-                      {busy ? 'A gerar…' : 'Autorizar e gerar sugestão'}
+                      {busy
+                        ? reqItem.requestKind === 'revisao'
+                          ? 'A rever…'
+                          : 'A gerar…'
+                        : reqItem.requestKind === 'revisao'
+                          ? 'Autorizar e rever história'
+                          : 'Autorizar e gerar sugestão'}
                     </button>
                     <button
                       type="button"
                       disabled={busy || !canReview}
-                      onClick={() => handleReviewHelp(t.id, 'reject')}
+                      onClick={() => handleReviewHelp(t.id, 'reject', reqItem.requestKind)}
                       className="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
                     >
                       Recusar
@@ -893,6 +956,14 @@ const handleReviewHelp = async (
                     <span className="font-semibold">Semáforo:</span> {lightSummary(selectedTeam).label} (IA: {selectedTeam.luz.enganar || '—'} · Revisão: {selectedTeam.luz.rever || '—'})
                   </p>
                   <p><span className="font-semibold">O que aprenderam sobre a IA:</span> {selectedTeam.aprendemos || '—'}</p>
+                  {selectedTeam.ajudaRevisao?.status === 'answered' && (
+                    <p className="pt-1 text-blue-700 dark:text-blue-300">
+                      <span className="font-semibold">Revisão IA do robô:</span>{' '}
+                      {selectedTeam.ajudaRevisao.suggestions?.length ?? 0} sugestão(ões) ·{' '}
+                      {selectedTeam.ajudaRevisao.suggestions?.filter((s) => s.decision === 'aproveitar').length ?? 0} aproveitada(s) ·{' '}
+                      {selectedTeam.ajudaRevisao.suggestions?.filter((s) => s.decision === 'ignorar').length ?? 0} mantida(s) como estava
+                    </p>
+                  )}
                 </div>
 
                 {/* Direct teacher note even in all_data view */}

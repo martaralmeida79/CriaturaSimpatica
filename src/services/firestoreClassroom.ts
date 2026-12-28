@@ -68,6 +68,48 @@ function sanitizeAjuda(ajuda: TeamGroup['ajuda']) {
   return clean;
 }
 
+function sanitizeAjudaRevisao(ajudaRevisao: TeamGroup['ajudaRevisao']) {
+  if (!ajudaRevisao) return undefined;
+  const status =
+    ajudaRevisao.status === 'none' ||
+    ajudaRevisao.status === 'pending' ||
+    ajudaRevisao.status === 'approved' ||
+    ajudaRevisao.status === 'rejected' ||
+    ajudaRevisao.status === 'answered'
+      ? ajudaRevisao.status
+      : 'none';
+
+  const clean: Record<string, unknown> = {
+    status,
+    storySnapshot: String(ajudaRevisao.storySnapshot ?? '').slice(0, 6000),
+    storyTitleSnapshot: String(ajudaRevisao.storyTitleSnapshot ?? '').slice(0, 120),
+  };
+
+  if (typeof ajudaRevisao.requestedAt === 'string') {
+    clean.requestedAt = ajudaRevisao.requestedAt.slice(0, 64);
+  }
+  if (typeof ajudaRevisao.reviewedAt === 'string') {
+    clean.reviewedAt = ajudaRevisao.reviewedAt.slice(0, 64);
+  }
+  if (typeof ajudaRevisao.summary === 'string') {
+    clean.summary = ajudaRevisao.summary.slice(0, 600);
+  }
+  if (Array.isArray(ajudaRevisao.suggestions)) {
+    const validCategories = ['ortografia', 'pontuacao', 'frases', 'organizacao', 'clareza'];
+    clean.suggestions = ajudaRevisao.suggestions.slice(0, 12).map((item, idx) => ({
+      id: sanitizeId(String(item.id || `rev-${idx + 1}`), `rev-${idx + 1}`).slice(0, 64),
+      category: validCategories.includes(item.category) ? item.category : 'clareza',
+      original: String(item.original ?? '').slice(0, 400),
+      suggestion: String(item.suggestion ?? '').slice(0, 400),
+      explanation: String(item.explanation ?? '').slice(0, 400),
+      decision:
+        item.decision === 'aproveitar' || item.decision === 'ignorar' ? item.decision : '',
+    }));
+  }
+
+  return clean;
+}
+
 function sanitizeTeamMutableFields(team: TeamGroup) {
   const members: TeamMember[] = (team.members || []).slice(0, 12).map((m, idx) => ({
     id: sanitizeId(String(m.id || `m-${team.id}-${idx + 1}`)),
@@ -111,6 +153,7 @@ function sanitizeTeamMutableFields(team: TeamGroup) {
     titulo: String(team.titulo ?? '').slice(0, 120),
     texto: String(team.texto ?? '').slice(0, 6000),
     ajuda: sanitizeAjuda(team.ajuda || { pedido: '', usamos: '' }),
+    ...(team.ajudaRevisao ? { ajudaRevisao: sanitizeAjudaRevisao(team.ajudaRevisao) } : {}),
     rever: [
       Boolean(team.rever?.[0]),
       Boolean(team.rever?.[1]),
@@ -425,6 +468,7 @@ export async function loadClassBundle(
           titulo: String(data.titulo || ''),
           texto: String(data.texto || ''),
           ajuda: data.ajuda || { pedido: '', usamos: '' },
+          ...(data.ajudaRevisao ? { ajudaRevisao: data.ajudaRevisao } : {}),
           rever: Array.isArray(data.rever)
             ? ([
                 Boolean(data.rever[0]),
